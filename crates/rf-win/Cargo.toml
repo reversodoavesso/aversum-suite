@@ -25,6 +25,7 @@ rf-glass.workspace = true
 # the pure rules and the real taskbar-window code of hiding Explorer's taskbar (taskbar_hide.rs); the watchdog crate is tiny (std + windows)
 rf-shellguard = { path = "../rf-shellguard" }
 anyhow.workspace = true
+zeroize = "1"
 thiserror.workspace = true
 log.workspace = true
 parking_lot.workspace = true

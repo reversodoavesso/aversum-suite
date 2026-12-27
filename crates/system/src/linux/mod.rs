@@ -6,6 +6,7 @@ use std::{path::PathBuf, process::{Command, Stdio}};
 pub mod agentpipe;
 pub mod dock;
 pub mod fonts;
+pub mod seal;
 
 fn quiet(program: &str, args: &[&str]) -> Command {
     let mut command = Command::new(program);
@@ -168,6 +169,11 @@ pub mod single_instance {
 pub mod fileops {
     use super::*;
     pub use rf_linux::fileops::*;
+
+    /// Whether the trash takes it. Here what it does not take is an error, and nothing is deleted for good instead.
+    pub fn recycles(_: &Path) -> bool {
+        true
+    }
 
     /// Every one of them, or an error. To the trash, or for good. Where each went is not told.
     pub fn shell_delete_quiet(paths: &[PathBuf], recycle: bool) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {

@@ -29,7 +29,7 @@ e a Central de aplicativos traz as versões novas quando você pede.
 | **Calendário**, **Relógio**, **Calculadora** | Eventos escritos em palavras comuns e calendários da web; alarmes e timers; contas e conversões como texto |
 | **Imagens**, **Desenho**, **Leitor de PDF** | Ver e ajustar imagens, desenhar sobre elas, ler e pesquisar PDFs |
 | **Vídeo e música**, **Gravador de som**, **Câmera** | Tocar com legendas, gravar o microfone ou o PC, tirar fotos e filmar |
-| **Downloads** | Arquivos e torrents numa lista só; dá para assistir a um filme enquanto ele chega |
+| **Downloads** | Busca em várias fontes de uma vez, baixa arquivos e torrents para a pasta de cada categoria e compartilha os seus; dá para assistir a um filme enquanto ele chega |
 | **Enviar por perto** | Arquivos para aparelhos da mesma rede, com criptografia e sem servidor |
 | **Fontes**, **Tela de bloqueio** | Ver e instalar fontes; um relógio sobre o seu papel de parede quando o PC está parado |
 | **Central de aplicativos** | Abre, instala e remove cada um deles, e atualiza todos juntos |
@@ -66,9 +66,9 @@ automáticos: [docs/systems.md](docs/systems.md).
 
 ## Reelioz
 
-[reelioz/](reelioz) é um programa à parte da suíte: filmes, séries, livros e música numa só biblioteca, que ele acompanha, procura e mantém em ordem.
-É uma versão modificada do [Reelix](https://github.com/demonzoned/Reelix) com o nosso visual, e tem licença própria, GPL-3.0-or-later. É opcional:
-a partir da versão 0.2.2 a Central instala, atualiza e remove, sem definições de sites. [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) diz, em inglês, como compilar.
+[reelioz/](reelioz) é uma derivação do [Reelix](https://github.com/demonzoned/Reelix) com o nosso visual: filmes, séries, livros e música numa só biblioteca. Tem
+licença própria, GPL-3.0-or-later, e não faz parte do que a suíte instala: quem busca, baixa e compartilha é o Downloads. O código fica aqui para quem quiser
+compilar: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md), em inglês.
 
 ## O que ainda falta
 

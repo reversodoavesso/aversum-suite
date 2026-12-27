@@ -13,10 +13,6 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{Engine as _, prelude::BASE64_STANDARD as B64};
 use serde::{Deserialize, Serialize};
-use windows::Win32::{
-    Foundation::{HLOCAL, LocalFree},
-    Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
-};
 use zeroize::Zeroizing;
 
 /// It stands for the cipher and for the Argon2 costs below: change one and this must change too.
@@ -123,36 +119,13 @@ impl Sealed {
     }
 }
 
-fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
-    CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr().cast_mut() }
-}
-
-/// Copy what Windows allocated, wipe it and give it back.
-fn taken(out: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
-    // SAFETY: Windows filled `out` with `cbData` bytes that are ours until LocalFree.
-    unsafe {
-        let bytes = std::slice::from_raw_parts_mut(out.pbData, out.cbData as usize);
-        let copy = Zeroizing::new(bytes.to_vec());
-        zeroize::Zeroize::zeroize(bytes);
-        let _ = LocalFree(Some(HLOCAL(out.pbData.cast())));
-        copy
-    }
-}
-
 /// Text that only this Windows account can turn back.
 pub fn protect(text: &str) -> Result<String> {
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: the input outlives the call and is only read.
-    unsafe { CryptProtectData(&blob(text.as_bytes()), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)? };
-    Ok(B64.encode(&taken(out)[..]))
+    Ok(B64.encode(rf_win::seal::protect(text.as_bytes())?))
 }
 
 pub fn unprotect(text: &str) -> Result<Secret> {
-    let data = B64.decode(text.trim())?;
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: as above.
-    unsafe { CryptUnprotectData(&blob(&data), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)? };
-    Ok(Zeroizing::new(std::str::from_utf8(&taken(out))?.to_string()))
+    Ok(Zeroizing::new(std::str::from_utf8(&rf_win::seal::unprotect(&B64.decode(text.trim())?)?)?.to_string()))
 }
 
 #[cfg(test)]

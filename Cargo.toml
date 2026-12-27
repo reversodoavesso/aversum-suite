@@ -4,8 +4,8 @@ members = ["crates/lang", "crates/lang-macros", "crates/kit", "crates/xtask", "c
 # The macOS app (Swift in macos/, its Rust bridge in crates/rf-mac) is built on the Mac only, as a workspace of its own.
 # reelioz/ is a program beside the suite, with a licence of its own (GPL-3.0-or-later): a workspace of its own.
 # fuzz/ is a cargo-fuzz project (nightly + sanitizers), a workspace of its own.
-# vendor/rio is the terminal's engine, a workspace of its own: see its VENDORED.md.
-exclude = ["reelioz", "crates/rf-mac", "macos", "vendor/velopack", "vendor/rio", "fuzz"]
+# vendor/rio is the engine of the terminal and vendor/dredgr-engine that of the search of Downloads, each a workspace of its own: see their VENDORED.md.
+exclude = ["reelioz", "crates/rf-mac", "macos", "vendor/velopack", "vendor/rio", "vendor/dredgr-engine", "fuzz"]
 
 [workspace.package]
 version = "1.3.4"

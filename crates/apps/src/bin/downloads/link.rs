@@ -22,6 +22,8 @@ pub struct Kept {
     pub url: String,
     /// Chosen for this one alone. Empty is the usual folder.
     pub folder: PathBuf,
+    /// Its category. Empty until the server told its name, when the user chose none.
+    pub sort: String,
     /// The file as it is now: with [`PART`] at its end until it is whole. Empty before the server answered.
     pub path: PathBuf,
     pub total: u64,
@@ -51,6 +53,8 @@ impl Kept {
 pub struct Run {
     pub stop: AtomicBool,
     pub done: AtomicU64,
+    /// The folders of the categories.
+    pub places: Option<crate::sort::Places>,
     /// The newest state, and how it ended.
     pub now: Mutex<(Kept, Option<Result<(), String>>)>,
 }
@@ -189,6 +193,13 @@ fn starts_at(answer: &ureq::http::Response<ureq::Body>, from: u64) -> bool {
 
 fn take(folder: &Path, limit: Limit, run: &Run, split_from: u64) -> Result<(), String> {
     let mut kept = run.now.lock().map_err(|e| e.to_string())?.0.clone();
+    // While its disk is away, how far it was stays written down. A folder that was only deleted is made again.
+    if !kept.path.as_os_str().is_empty() && let Err(e) = fs::metadata(&kept.path) {
+        let made = fs::create_dir_all(kept.path.parent().unwrap_or(folder));
+        if e.kind() != std::io::ErrorKind::NotFound || made.is_err() {
+            return Err(t!("A pasta deste download não está acessível. Ligue o disco e continue.").into());
+        }
+    }
     if !kept.parts.is_empty() {
         let there = fs::metadata(&kept.path).is_ok_and(|m| m.len() == kept.total);
         if there && !kept.tag.is_empty() && stretches(&kept, None, limit, run)? {
@@ -223,14 +234,23 @@ fn take(folder: &Path, limit: Limit, run: &Run, split_from: u64) -> Result<(), S
     if status != 416 {
         kept.total = if length > 0 { from + length } else { 0 };
     }
-    fs::create_dir_all(folder).map_err(|e| tf!("A pasta não pôde ser criada: {e}"))?;
     let mut file = if kept.path.as_os_str().is_empty() {
         let name = said("content-disposition").and_then(|h| name_said(&h)).unwrap_or_else(|| name_in(&answer.get_uri().to_string()));
-        let path = part_of(&free(folder, &name, |p| p.exists() || part_of(p).exists()));
+        let mut into = folder.to_owned();
+        if let Some(places) = &run.places {
+            let (sort, place) = places.of(&name, &kept.sort);
+            kept.sort = sort;
+            if kept.folder.as_os_str().is_empty() {
+                into = place;
+            }
+        }
+        fs::create_dir_all(&into).map_err(|e| tf!("A pasta não pôde ser criada: {e}"))?;
+        let path = part_of(&free(&into, &name, |p| p.exists() || part_of(p).exists()));
         let file = OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| tf!("O arquivo não pôde ser criado: {e}"))?;
         kept.path = path;
         file
     } else {
+        fs::create_dir_all(kept.path.parent().unwrap_or(folder)).map_err(|e| tf!("A pasta não pôde ser criada: {e}"))?;
         OpenOptions::new().write(true).create(true).truncate(false).open(&kept.path).map_err(|e| tf!("O arquivo não pôde ser aberto: {e}"))?
     };
     file.set_len(from).and_then(|()| file.seek(SeekFrom::Start(from))).map_err(|e| e.to_string())?;
@@ -405,8 +425,9 @@ fn copy(mut from: impl Read, to: &mut File, limit: Limit, run: &Run) -> Result<(
 }
 
 /// Start the thread of one download.
-pub fn start(kept: Kept, folder: PathBuf, limit: Arc<AtomicU64>) -> Arc<Run> {
-    let run = Arc::new(Run { now: Mutex::new((kept, None)), ..Run::default() });
+pub fn start(kept: Kept, places: crate::sort::Places, limit: Arc<AtomicU64>) -> Arc<Run> {
+    let folder = if kept.folder.as_os_str().is_empty() { places.usual.clone() } else { kept.folder.clone() };
+    let run = Arc::new(Run { now: Mutex::new((kept, None)), places: Some(places), ..Run::default() });
     let mine = run.clone();
     std::thread::spawn(move || fetch(&folder, || limit.load(Relaxed), &mine));
     run
@@ -570,8 +591,12 @@ mod tests {
             b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\netag: \"v1\"\r\nconnection: close\r\n\r\n0123".to_vec(),
             b"HTTP/1.1 206 Partial Content\r\ncontent-length: 6\r\ncontent-range: bytes 4-9/10\r\netag: \"v1\"\r\nconnection: close\r\n\r\n456789".to_vec(),
         ]);
-        let run = Run { now: Mutex::new((Kept { id: 1, url, ..Kept::default() }, None)), ..Run::default() };
-        fetch(&folder, || 0, &run);
+        // Its category has a folder of its own.
+        let mut places = crate::sort::Places { usual: folder.join("nenhuma"), ..Default::default() };
+        places.sorts.folders.extend(crate::sort::ALL.map(|(id, _)| (id.to_owned(), folder.clone())));
+        let run = Run { now: Mutex::new((Kept { id: 1, url, ..Kept::default() }, None)), places: Some(places), ..Run::default() };
+        fetch(&folder.join("nenhuma"), || 0, &run);
+        assert!(!run.now.lock().unwrap().0.sort.is_empty());
         let broken = run.now.lock().unwrap().clone();
         assert!(broken.1.unwrap().is_err());
         assert_eq!((broken.0.name().as_str(), broken.0.total, broken.0.whole), ("lista.txt", 10, false));

@@ -1,0 +1,72 @@
+# The one source that comes with the program, written for it: the public search of the Internet Archive.
+id: internet-archive
+name: Internet Archive
+description: "Free books, films, music, programs and pages"
+language: en-US
+type: public
+encoding: UTF-8
+requestDelay: 1
+links:
+  - https://archive.org/
+
+caps:
+  categorymappings:
+    - {id: movies, cat: Movies, desc: "Movies"}
+    - {id: audio, cat: Audio, desc: "Audio"}
+    - {id: etree, cat: Audio, desc: "Live music"}
+    - {id: texts, cat: Books, desc: "Texts"}
+    - {id: software, cat: PC, desc: "Software"}
+    - {id: image, cat: Other, desc: "Images"}
+    - {id: data, cat: Other, desc: "Data"}
+  modes:
+    search: [q]
+
+settings: []
+
+search:
+  paths:
+    - path: advancedsearch.php
+      response:
+        type: json
+  inputs:
+    q: "title:({{ if .Keywords }}{{ .Keywords }}{{ else }}*{{ end }}) AND format:(\"Archive BitTorrent\")"
+    "fl[]": "identifier,title,item_size,btih,mediatype,publicdate,downloads"
+    "sort[]": "downloads desc"
+    rows: 60
+    output: json
+  keywordsfilters:
+    - name: re_replace
+      args: ["[^\\p{L}\\p{N}]+", " "]
+  rows:
+    selector: response.docs
+  fields:
+    category:
+      selector: mediatype
+    title:
+      selector: title
+    _id:
+      selector: identifier
+    details:
+      text: "{{ .Config.sitelink }}details/{{ .Result._id }}"
+    download:
+      text: "{{ .Config.sitelink }}download/{{ .Result._id }}/{{ .Result._id }}_archive.torrent"
+    infohash:
+      selector: btih
+      optional: true
+    size:
+      selector: item_size
+    date:
+      selector: publicdate
+      filters:
+        - name: dateparse
+          args: "yyyy-MM-ddTHH:mm:ssZ"
+    grabs:
+      selector: downloads
+      optional: true
+    # It does not say how many have it.
+    seeders:
+      selector: seeders
+      optional: true
+    leechers:
+      selector: leechers
+      optional: true

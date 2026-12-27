@@ -24,6 +24,12 @@ pub enum Mark {
     All,
 }
 
+/// Zeros between two files, that some programs put in a torrent so that each file begins with a piece. They are at no web address, and
+/// nobody chooses them.
+pub fn is_filling<'a>(mut path: impl Iterator<Item = &'a str>) -> bool {
+    path.next().is_some_and(|first| first.starts_with(".____padding_file") || first.starts_with("_____padding_file"))
+}
+
 pub struct Tree {
     /// Which file each place is, by path.
     order: Vec<usize>,
@@ -63,7 +69,7 @@ impl Tree {
             nodes[folder].end = Some(next);
         }
         // Many folders are easier to choose from while they are closed.
-        let open = nodes.iter().map(|n| n.depth == 0 && nodes.len() <= 200).collect();
+        let open = nodes.iter().map(|n| n.depth == 0 && nodes.len() <= 200 && !is_filling(std::iter::once(n.name.as_str()))).collect();
         Self { order, open, nodes, on: vec![true; files.len()], sizes: files.iter().map(|f| f.1).collect() }
     }
 
@@ -137,6 +143,13 @@ mod tests {
         t.fold(1, false);
         assert_eq!(drawn(&t), ["leia.txt 1", "T1 9", "T2 5", " b.mkv 5"], "a closed folder hides all that is in it");
         assert!(t.nodes[1].is_folder() && !t.nodes[0].is_folder());
+    }
+
+    #[test]
+    fn the_filling_stays_closed() {
+        let t = Tree::new(&[(".____padding_file/1", 5), ("a.mkv", 1)].map(|(p, s)| (p.to_owned(), s)));
+        assert_eq!(drawn(&t), [".____padding_file 5", "a.mkv 1"]);
+        assert!(is_filling(["_____padding_file_0_x"].into_iter()) && !is_filling(["a", ".____padding_file"].into_iter()) && !is_filling([].into_iter()));
     }
 
     #[test]

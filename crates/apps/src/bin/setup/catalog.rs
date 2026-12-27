@@ -74,58 +74,13 @@ pub const GROUPS: [Group; 5] = [
     ] },
     Group { name: m!("Internet"), items: &[
         item("browser", IconName::Globe, "Rumo", m!("Navegador com cofre de senhas")).takes(m!("Aparece como opção de navegador")),
-        item("downloads", IconName::Download, m!("Downloads"), m!("Arquivos da web e torrents")).takes(m!("Aparece como opção para torrents e links magnéticos")),
+        item("downloads", IconName::Download, m!("Downloads"), m!("Busca, baixa e compartilha arquivos e torrents")).takes(m!("Aparece como opção para torrents e links magnéticos")),
         item("nearby", IconName::Send, m!("Enviar por perto"), m!("Passa arquivos para aparelhos na mesma rede")),
     ] },
 ];
 
 pub fn items() -> impl Iterator<Item = &'static Item> {
     GROUPS.iter().flat_map(|g| g.items)
-}
-
-/// A program with our look that is not of the suite: it has a licence and a version of its own, in a folder beside the suite's. The setup
-/// brings it only when the user asks for it, and touches no other file of that folder: the user may keep some there.
-pub struct Beside {
-    pub item: Item,
-    /// The name of the group it is shown in.
-    pub group: &'static str,
-    folder: &'static str,
-    /// The name of each file in a version, and in its folder. The first is the one that opens.
-    pub files: &'static [(&'static str, &'static str)],
-}
-
-pub const BESIDE: &[Beside] = &[Beside {
-    item: item("reelioz", IconName::Film, "Reelioz", m!("Filmes, séries, livros e música numa só biblioteca")),
-    group: m!("Imagem e som"),
-    folder: "Reelioz",
-    files: &[
-        ("reelioz.exe", "Reelioz.exe"),
-        ("reelioz-license.txt", "LICENSE.txt"),
-        ("reelioz-notices.md", "THIRD_PARTY_NOTICES.md"),
-        ("reelioz-fork-notes.md", "FORK_NOTES.md"),
-        ("reelioz-libraries.txt", "LIBRARIES.txt"),
-    ],
-}];
-
-pub fn find_beside(id: &str) -> Option<&'static Beside> {
-    BESIDE.iter().find(|b| b.item.id == id)
-}
-
-impl Beside {
-    /// Its folder, next to `root`.
-    pub fn home(&self, root: &Path) -> PathBuf {
-        root.with_file_name(self.folder)
-    }
-
-    /// Where the program is, or will be.
-    pub fn program(&self, root: &Path) -> PathBuf {
-        self.home(root).join(self.files[0].1)
-    }
-
-    /// The program, when it is installed next to `root`.
-    pub fn installed(&self, root: &Path) -> Option<PathBuf> {
-        Some(self.program(root)).filter(|p| p.is_file())
-    }
 }
 
 /// The files of a program: its built name and where it is kept under the suite's folder. The first is the one that opens.
@@ -232,22 +187,6 @@ mod tests {
         }
         assert!(shown().any(|(file, name)| file == Path::new(&format!("{} Calculator.exe", apps::SUITE)) && name == "Calculadora"));
         assert!(shown().all(|(_, name)| name != "-"));
-    }
-
-    #[test]
-    fn a_program_beside_the_suite_is_only_found_where_it_is() {
-        let dir = std::env::temp_dir().join(format!("suite-beside-{}", std::process::id()));
-        let root = dir.join(apps::SUITE);
-        for b in BESIDE {
-            assert!(GROUPS.iter().any(|g| g.name == b.group) && items().all(|i| i.id != b.item.id), "{}", b.item.id);
-            assert_eq!(b.installed(&root), None);
-            let file = b.program(&root);
-            assert_eq!(b.home(&root).parent(), Some(&*dir));
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, "").unwrap();
-            assert_eq!(b.installed(&root), Some(file));
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

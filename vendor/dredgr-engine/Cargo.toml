@@ -1,0 +1,25 @@
+[package]
+name = "dredgr-engine"
+description = "Loads and runs Cardigann YAML definitions of sites with torrents. A trimmed copy: see VENDORED.md"
+version = "1.4.7"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# A workspace of its own: ours leaves it out in the root Cargo.toml
+[workspace]
+
+[dependencies]
+fancy-regex = { version = "0.20.1", default-features = false, features = ["std", "perf", "variable-lookbehinds"] }
+regex-automata = { version = "0.4.18", default-features = false, features = ["std", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-word-boundary"] }
+regex-syntax = { version = "0.8.11", default-features = false, features = ["std", "unicode-case", "unicode-gencat", "unicode-perl"] }
+memchr = "2.8"
+yaml-rust2 = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+unicode-normalization = "0.1.26"
+serde_json = { version = "1", features = ["raw_value"] }
+
+# The tests of tables and regular expressions are slow without it
+[profile.test]
+opt-level = 1

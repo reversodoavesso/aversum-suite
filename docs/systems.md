@@ -41,6 +41,7 @@ cargo build --release -p apps --no-default-features
 | Changes of the look from another app | Seen within a second |
 | Reminders of the calendar | None: it is the dock that gives them |
 | Downloads with the window closed | Closing minimises the window while something is coming, and closing again stops and ends. It does not end by itself: only Windows hides a window |
+| Logins and keys of the sources of Downloads | Not kept: they are asked for again each time the program opens. Only Windows seals them for its user |
 | Watching a torrent while it comes | Not offered: the player is only for Windows |
 | Switches for agents | In a file that the user edits: see below |
 | Glass | As on Windows, with the film of its acrylic made by us, where the desktop blurs: KDE with Wayland, or any with `SUITE_BLUR=1`. Nearly closed where it does not, so that the text can be read. Solid where it blends no windows |

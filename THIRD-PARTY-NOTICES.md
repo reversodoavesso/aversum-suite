@@ -150,6 +150,13 @@ The browser also runs the Bitwarden command line program when the user has insta
 
 [librqbit](https://github.com/ikatson/rqbit) by Igor Katson, Apache License 2.0, used unchanged.
 
+## Search of Downloads
+
+The definitions of sources are read by the engine of [dredgr](https://github.com/OpusNano/dredgr) 1.4.7, changed as `vendor/dredgr-engine/VENDORED.md` tells.
+Its [MIT license](vendor/dredgr-engine/LICENSE) is © 2026 the dredgr contributors. Its table of HTML character names comes from
+[html5lib-tests](https://github.com/html5lib/html5lib-tests), MIT, © 2006-2013 James Graham, Geoffrey Sneddon and other contributors:
+[notice](vendor/dredgr-engine/NOTICE). No definition of a site comes with the suite but its own, for the Internet Archive.
+
 ## Terminal engine
 
 The terminal runs on the engine of [Rio](https://github.com/raphamorim/rio) 0.5.32, changed as `vendor/rio/VENDORED.md` tells.

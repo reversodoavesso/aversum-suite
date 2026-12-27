@@ -1,4 +1,20 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.arraydeque]]
+who = "Claude (an AI), for the Lioz maintainers"
+criteria = "safe-to-deploy"
+version = "0.5.1"
+notes = "All of the code but the tests was read. A ring buffer over an array: unsafe with checked bounds, no I/O, no build script."
+
+[[audits.fancy-regex]]
+who = "Claude (an AI), for the Lioz maintainers"
+criteria = "safe-to-deploy"
+version = "0.20.2"
+notes = "All of the code but the tests, benches and prose docs was read. No unsafe, I/O or build script. NOT safe with patterns of strangers as it comes: they can exhaust memory or the stack, loop without end, or panic (a stale capture). vendor/dredgr-engine/src/regex.rs refuses those patterns and sets the size limits of the builder; any other use must do the same."
+
+[[audits.yaml-rust2]]
+who = "Claude (an AI), for the Lioz maintainers"
+criteria = "safe-to-deploy"
+version = "0.13.2"
+notes = "All of src was read. No unsafe, I/O or build script. Parser::load and YamlLoader recurse without limit and expand aliases exponentially: for untrusted input pull events with next_token and limit size, depth and aliases, as vendor/dredgr-engine does."

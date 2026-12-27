@@ -10,7 +10,7 @@ pub use rf_win::*;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{agentpipe, dock, encoding, fileops, fonts, picture_to_clipboard, single_instance, sound, text_mask, toasts};
+pub use linux::{agentpipe, dock, encoding, fileops, fonts, picture_to_clipboard, seal, single_instance, sound, text_mask, toasts};
 #[cfg(target_os = "linux")]
 pub use rf_linux::*;
 

@@ -29,7 +29,7 @@ Windows' own, and the App Center brings new versions when you ask for them.
 | **Calendar**, **Clock**, **Calculator** | Events typed in plain words and web calendars; alarms and timers; sums and conversions as text |
 | **Images**, **Drawing**, **PDF reader** | See and adjust pictures, draw over them, read and search PDFs |
 | **Video and music**, **Sound recorder**, **Camera** | Play with subtitles, record the microphone or the PC, take photos and videos |
-| **Downloads** | Files and torrents in one list; a film can be watched while it comes |
+| **Downloads** | Searches many sources at once, downloads files and torrents into a folder for each category, and shares yours; a film can be watched while it comes |
 | **Send nearby** | Files to devices on the same network, encrypted, with no server |
 | **Fonts**, **Lock screen** | Preview and install fonts; a clock over your wallpaper when the PC is idle |
 | **App Center** | Opens, installs and removes these one by one, and updates them together |
@@ -66,9 +66,9 @@ automated tests: [docs/systems.md](docs/systems.md).
 
 ## Reelioz
 
-[reelioz/](reelioz) is a program beside the suite: films, series, books and music in one library, which it follows, searches for and keeps in order.
-It is a modified version of [Reelix](https://github.com/demonzoned/Reelix) with our look, and has a license of its own, GPL-3.0-or-later. It is optional:
-from version 0.2.2 the App Center installs, updates and removes it, without definitions of sites. [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) says how to build it.
+[reelioz/](reelioz) is a fork of [Reelix](https://github.com/demonzoned/Reelix) with our look: films, series, books and music in one library. It has a license of
+its own, GPL-3.0-or-later, and is not part of what the suite installs: Downloads searches, downloads and shares. The source stays here for who wants to
+build it: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md).
 
 ## Not done yet
 

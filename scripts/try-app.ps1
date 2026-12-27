@@ -1,6 +1,6 @@
 # Drives one program of the suite the way a screen reader does, with no mouse and without taking the screen, and photographs it.
 #   scripts\try-app.ps1 -Exe target\fast\calculator.exe -Out shot.png -Do 'type:12*12','press:keys-23','wait:500'
-# Steps: key:<code> (a virtual key code, such as 13 for Enter), in:<id> (go on in the window that has it), right:<id> (the right button), press:<id>, type:<text> (into the first field), set:<id>=<text>, read:<id>, wait:<ms>, shot:<file>, run:<arguments> (start it a second time, to tell the first something), list.
+# Steps: key:<code> (a virtual key code, such as 13 for Enter), in:<id> (go on in the window that has it), right:<id> (the right button), press:<id>, button:<id> (one whose id something else has too, as in a file dialog), type:<text> (into the first field), set:<id>=<text>, read:<id>, wait:<ms>, shot:<file>, run:<arguments> (start it a second time, to tell the first something), list.
 # A control is found by its id, a field by its name too.
 # The program keeps its data in a new empty folder, or in -Data, and is closed at the end.
 param([Parameter(Mandatory)][string]$Exe, [string]$Out, [string[]]$Do = @(), [string[]]$With = @(), [string]$Data)
@@ -70,6 +70,7 @@ try {
                 [void][TryApp]::PostMessage($at, 0x204, [IntPtr]2, $l); [void][TryApp]::PostMessage($at, 0x205, [IntPtr]0, $l)
             }
             'key' { [void][TryApp]::PostMessage($at, 0x100, [IntPtr][int]$what, [IntPtr]1); [void][TryApp]::PostMessage($at, 0x101, [IntPtr][int]$what, [IntPtr]0xC0000001L) }
+            'button' { $win.FindFirst($All, (New-Object Windows.Automation.AndCondition (New-Object Windows.Automation.PropertyCondition $A::AutomationIdProperty, $what), (New-Object Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([Windows.Automation.ControlType]::Button)))).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
             'press' {
                 $e = Find $what; $way = $null
                 if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$way)) { $way.Invoke() }

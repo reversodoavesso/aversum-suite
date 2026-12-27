@@ -12,5 +12,6 @@ windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
+zeroize = "1"
 libc.workspace = true
 rf-linux.workspace = true
