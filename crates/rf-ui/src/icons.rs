@@ -130,6 +130,7 @@ icons! {
     FileVideoCamera => "file-video-camera",
     File => "file",
     Files => "files",
+    Film => "film",
     Flag => "flag",
     FlipHorizontal => "flip-horizontal",
     FolderCog => "folder-cog",

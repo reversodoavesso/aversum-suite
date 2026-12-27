@@ -7,7 +7,7 @@ use kit::{Answer, Banner, Dialog, MenuButton, MenuItem, ScrollArea, Spinner, Tab
 use suite::prelude::*;
 
 use super::{
-    catalog::{self, GROUPS, Item},
+    catalog::{self, Beside, GROUPS, Item},
     pack::Pack,
     place,
     view::{Act, Setup},
@@ -30,6 +30,8 @@ pub struct Central {
     pub choice: Choice,
     /// A program that is about to go.
     pub leaving: Option<&'static Item>,
+    /// Those that are installed beside the suite.
+    beside: Vec<&'static Beside>,
     /// How the last work ended.
     pub last: Option<Report>,
     /// The search that is under way: an older one that ends later is not heard.
@@ -41,7 +43,7 @@ impl Central {
     pub fn new(on: bool, own: Source, window: &mut Window, cx: &mut Context<Setup>) -> Self {
         let search = text_field(t!("Buscar aplicativo"), window, cx);
         let _typing = cx.observe(&search, |_, _, cx| cx.notify());
-        Self { own, on, tab: 0, shown: 0, search, offer: Feed::Ready(None), choice: Choice::default(), leaving: None, last: None, turn: 0, _typing }
+        Self { own, on, tab: 0, shown: 0, search, offer: Feed::Ready(None), choice: Choice::default(), leaving: None, beside: Vec::new(), last: None, turn: 0, _typing }
     }
 
     fn offered(&self) -> Option<&Offer> {
@@ -70,6 +72,7 @@ impl Setup {
         self.central.offer = Feed::Loading;
         let turn = self.central.turn;
         let own = self.central.own.clone();
+        job(cx, || catalog::BESIDE.iter().filter(|b| b.installed(&place::root()).is_some()).collect(), |this, beside, _| this.central.beside = beside);
         job(cx, move || {
             let choice = Choice::load();
             if !matches!(own, Source::None) {
@@ -112,6 +115,11 @@ impl Setup {
             Act::Tab(tab) => self.central.tab = tab.min(UPDATES),
             Act::Show(which) => self.central.shown = which.min(2),
             Act::Launch { id } => {
+                if let Some(beside) = catalog::BESIDE.iter().find(|b| b.item.id == id) {
+                    let exe = beside.installed(&place::root()).ok_or(Refusal::Unknown(id))?;
+                    launch(cx, move || std::process::Command::new(exe).spawn().map(drop));
+                    return done();
+                }
                 let item = item(&id)?;
                 if item.id == "dock" {
                     return self.act(Act::Open, window, cx);
@@ -238,6 +246,12 @@ impl Setup {
         SettingRow::new(lang::say(item.name), control).about(lang::say(item.about)).icon(item.icon).into_any_element()
     }
 
+    /// One that is not of the suite: it is opened, and has its own way in and out.
+    fn companion(&self, item: &'static Item, cx: &mut Context<Self>) -> AnyElement {
+        let open = Button::new(ElementId::Name(format!("open-{}", item.id).into()), t!("Abrir")).compact().on_click(press(cx, Act::Launch { id: item.id.into() }));
+        SettingRow::new(lang::say(item.name), open).about(lang::say(item.about)).icon(item.icon).into_any_element()
+    }
+
     /// What the user has to know, on both pages.
     fn banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
@@ -270,13 +284,16 @@ impl Setup {
                 .action(Button::new("see-newer", t!("Ver o que mudou")).compact().on_click(press(cx, Act::Tab(UPDATES)))).into_any_element());
         }
         let typed = apps::fold(&self.central.search.read(cx).value());
+        let named = |i: &Item| typed.trim().is_empty() || apps::fold(&format!("{} {}", lang::say(i.name), lang::say(i.about))).contains(typed.trim());
         let fits = |i: &&Item| {
             let kept = match self.central.shown { 1 => self.was.install.contains(i.id), 2 => !self.was.install.contains(i.id), _ => true };
-            kept && (typed.trim().is_empty() || apps::fold(&format!("{} {}", lang::say(i.name), lang::say(i.about))).contains(typed.trim()))
+            kept && named(i)
         };
         let mut found = false;
         for group in &GROUPS {
-            let rows: Vec<_> = group.items.iter().filter(fits).map(|i| self.program(i, cx)).collect();
+            let mut rows: Vec<_> = group.items.iter().filter(fits).map(|i| self.program(i, cx)).collect();
+            let beside = self.central.beside.iter().filter(|b| self.central.shown != 2 && b.group == group.name && named(&b.item));
+            rows.extend(beside.map(|b| self.companion(&b.item, cx)));
             if !rows.is_empty() {
                 found = true;
                 out.push(setting_group(lang::say(group.name), rows, cx).into_any_element());

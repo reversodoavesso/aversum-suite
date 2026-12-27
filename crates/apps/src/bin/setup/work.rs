@@ -591,7 +591,8 @@ pub fn ready(root: &Path) {
     }) else { return };
     // The one that the setup offers to open goes first.
     let ids = ["dock"].into_iter().chain(catalog::items().map(|i| i.id).filter(|id| *id != "dock"));
-    for program in ids.flat_map(catalog::files).map(|(_, f)| root.join(f)) {
+    let beside = catalog::BESIDE.iter().filter_map(|b| b.installed(root));
+    for program in ids.flat_map(catalog::files).map(|(_, f)| root.join(f)).chain(beside) {
         // (one may have gone meanwhile)
         if program.is_file() && let Err(e) = system::ready::examine(&program) {
             eprintln!("{}: {e}", program.display());

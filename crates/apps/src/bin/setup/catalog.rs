@@ -83,6 +83,29 @@ pub fn items() -> impl Iterator<Item = &'static Item> {
     GROUPS.iter().flat_map(|g| g.items)
 }
 
+/// A program with our look that is not of the suite: it has a licence and an installer of its own, in a folder beside the suite's. The setup
+/// opens it where it is installed, and neither brings it nor takes it away.
+pub struct Beside {
+    pub item: Item,
+    /// The name of the group it is shown in.
+    pub group: &'static str,
+    /// Its folder and its file there.
+    file: [&'static str; 2],
+}
+
+pub const BESIDE: &[Beside] = &[Beside {
+    item: item("reelioz", IconName::Film, "Reelioz", m!("Filmes, séries, livros e música numa só biblioteca")),
+    group: m!("Imagem e som"),
+    file: ["Reelioz", "Reelioz.exe"],
+}];
+
+impl Beside {
+    /// The program, when it is installed next to `root`.
+    pub fn installed(&self, root: &Path) -> Option<PathBuf> {
+        Some(root.parent()?.join(self.file[0]).join(self.file[1])).filter(|p| p.is_file())
+    }
+}
+
 /// The files of a program: its built name and where it is kept under the suite's folder. The first is the one that opens.
 pub fn files(id: &str) -> Vec<(String, PathBuf)> {
     if id == FILES {
@@ -187,6 +210,21 @@ mod tests {
         }
         assert!(shown().any(|(file, name)| file == Path::new(&format!("{} Calculator.exe", apps::SUITE)) && name == "Calculadora"));
         assert!(shown().all(|(_, name)| name != "-"));
+    }
+
+    #[test]
+    fn a_program_beside_the_suite_is_only_found_where_it_is() {
+        let dir = std::env::temp_dir().join(format!("suite-beside-{}", std::process::id()));
+        let root = dir.join(apps::SUITE);
+        for b in BESIDE {
+            assert!(GROUPS.iter().any(|g| g.name == b.group) && items().all(|i| i.id != b.item.id), "{}", b.item.id);
+            assert_eq!(b.installed(&root), None);
+            let file = dir.join(b.file[0]).join(b.file[1]);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "").unwrap();
+            assert_eq!(b.installed(&root), Some(file));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
