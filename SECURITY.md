@@ -1,6 +1,6 @@
 # Security
 
-Only the newest code on `main` gets fixes.
+Only the newest version gets fixes, and the code on `main` gets them first.
 
 Please report a security problem **privately**, not in a public issue: [report a vulnerability](https://github.com/reversodoavesso/lioz-suite/security/advisories/new).
 Say what an attacker can do, with which program and commit, and how to see it happen. Do not send real passwords or private files.
@@ -10,6 +10,7 @@ from nearby, pages in the browser, new versions of the suite, and agents doing w
 
 Known limits, not problems to report:
 
-- The programs are not signed, and while `crates/apps/release.txt` has no key a build cannot tell a genuine installer from another one.
+- The programs have no publisher certificate, so Windows cannot tell who made the installer. The App Center can: it takes a new version, from
+  the web or from an installer, only with the signature of the key in `crates/apps/release.txt`. A first installer has only its download address.
 - The switches for agents bind an agent that comes through `agent.exe`. A program that already runs as the user can do what the user can.
 - The lock screen is a screen saver. What protects the PC is Windows' own password.

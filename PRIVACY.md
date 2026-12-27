@@ -1,7 +1,7 @@
 # Privacy
 
-The suite has no telemetry, no usage statistics, no crash reports and no account, and it has no server of its own. As built from here, its own code
-makes no internet connection until you do something that needs one. These are all the connections it can make:
+The suite has no telemetry, no usage statistics, no crash reports and no account, and it has no server of its own. The only connection it makes
+to the internet before you ask for something is the daily look for a new version, which you can turn off. These are all the connections it can make:
 
 | Program | Connects to | When | What is sent |
 |---|---|---|---|
@@ -10,7 +10,7 @@ makes no internet connection until you do something that needs one. These are al
 | Browser, vault | Bitwarden, through its own program, which you install | You open the vault | What that program sends |
 | Dock | Google, in your browser | You choose "search the web" in the launcher | The words you typed |
 | Dock, Calendar | The address of each web calendar you follow | Only after you follow one: about once an hour while the dock runs, and when the Calendar opens | An ordinary request |
-| Dock, App Center | The address new versions come from. A build from here has none | Once a day (every hour while it does not answer), and when the App Center opens; the daily look can be turned off in the App Center | An ordinary request, with nothing about you |
+| Dock, App Center | GitHub, where new versions are published | Once a day (every hour while it does not answer), and when the App Center opens; the daily look can be turned off there. A version is only downloaded when you press Update or Install | An ordinary request, with nothing about you. GitHub sees your IP address, as any site does |
 | Downloads | The addresses you give it | You add a download | An ordinary request |
 | Downloads, torrents | Trackers, the public DHT network and other people's computers | After you add a torrent, and from then on each time the app opens, even when none is left | Your IP address, which torrent it is, and parts of it, also while it is still coming. Sending a finished one on is off unless you choose it |
 | Send nearby | Devices on your local network | While you have it on and its window is open | To everyone on the network, not encrypted: the name of the PC, a device id, its system and its kind of connection. To the device you choose: the files, encrypted |

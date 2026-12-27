@@ -54,7 +54,8 @@ cargo run --profile fast -p parts -- --list
 scripts/try-app.ps1 -Exe target\fast\calculator.exe -Out shot.png -Do list
 ```
 
-`cargo xtask doctor` tells what the PC lacks to build. `cargo xtask check` looks at the packages the suite is made of, and
+`cargo xtask doctor` tells what the PC lacks to build. `cargo xtask check` looks at the packages the suite is made of and at
+the licences that go with it (`cargo xtask licences`), and
 `pack-suite.ps1` writes no installer when it fails. `crates/apps/commands.txt` holds what agents may ask of each app: changing a level
 there needs the user's approval. Agents come in through `agent.exe`, an MCP server, and each app decides in `suite::door` by the
 switches of the settings. A new or updated package fails `cargo vet` until it was read: `cargo vet certify` says so, never to make it pass.

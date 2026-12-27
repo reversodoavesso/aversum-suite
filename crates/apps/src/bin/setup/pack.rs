@@ -79,7 +79,20 @@ fn names(build: &Path) -> Result<Vec<String>> {
     let missing: Vec<_> = names.iter().map(String::as_str).chain([SETUP]).filter(|n| !build.join(n).is_file()).collect();
     ensure!(missing.is_empty(), "not built: {}", missing.join(", "));
     ensure!(Pack::open(&build.join(SETUP))?.is_none(), "{SETUP} already carries programs");
+    if let Some(home) = dirs::home_dir() {
+        for file in names.iter().map(String::as_str).chain([SETUP]) {
+            ensure!(!names_folder(&std::fs::read(build.join(file))?, &home), "{file} tells the name of this user's folder: build with scripts/build-release.ps1");
+        }
+    }
     Ok(names)
+}
+
+/// Whether the path of a folder is somewhere in a program, as the compiler leaves those of the sources.
+fn names_folder(program: &[u8], folder: &Path) -> bool {
+    let path = folder.to_string_lossy().to_lowercase();
+    let wide: Vec<u8> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let forms = [path.clone().into_bytes(), path.replace('\\', "/").into_bytes(), path.replace('\\', r"\\").into_bytes(), wide];
+    forms.iter().any(|form| program.windows(form.len()).any(|w| w[0].eq_ignore_ascii_case(&form[0]) && w.eq_ignore_ascii_case(form)))
 }
 
 fn pack_one(build: &Path, file: &str, out: &mut impl Write) -> Result<Entry> {
@@ -154,6 +167,14 @@ pub fn release(build: &Path, to: &Path, notes: &str, secret: Option<&str>) -> Re
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_tells_the_users_folder_is_found() {
+        let home = Path::new(r"C:\Users\ana");
+        let wide: Vec<u8> = "xC:\\Users\\ana\\y".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(names_folder(br"at c:\users\ANA\.cargo\x.rs", home) && names_folder(b"C:/Users/ana/x", home) && names_folder(br"C:\\Users\\ana", home) && names_folder(&wide, home));
+        assert!(!names_folder(br"at ~\.cargo\x.rs, C:\Users\Public", home));
+    }
 
     /// A build with a small file in the place of each program.
     pub fn build(dir: &Path) {

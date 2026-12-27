@@ -1,6 +1,8 @@
 //! `cargo xtask doctor` tells what this PC lacks to build the suite. `cargo xtask check [file]` tells whether the packages it is made
-//! of, and the finished file when one is given, pass. Neither installs or changes anything. `cargo xtask new-app` begins a program.
+//! of, and the finished file when one is given, pass. Neither installs or changes anything. `cargo xtask new-app` begins a program, and
+//! `cargo xtask licences` writes the licences of the libraries.
 
+mod licences;
 mod new_app;
 
 use std::{
@@ -133,7 +135,7 @@ fn main() -> ExitCode {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["doctor"] => tell(vec![("Rust", rust()), ("C++ tools", linker()), ("Windows SDK", sdk()), ("git", git()), ("cargo-deny", tool("deny")), ("cargo-vet", tool("vet"))]),
         ["check", ref file @ ..] if file.len() < 2 => {
-            let mut all = vec![("Locked versions", locked()), ("Flaws, licences and sources", deny()), ("Looked at", vet())];
+            let mut all = vec![("Locked versions", locked()), ("Flaws, licences and sources", deny()), ("Looked at", vet()), ("Licences that go with the programs", licences::fit())];
             all.extend(file.first().map(|f| ("Finished file", defender(Path::new(f)))));
             tell(all)
         }
@@ -144,8 +146,9 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        ["licences"] => tell(vec![("Licences", licences::write())]),
         _ => {
-            eprintln!("cargo xtask doctor | check [file] | new-app <id> <name> [icon]\n  such as: cargo xtask new-app agenda \"Agenda\" calendar-days");
+            eprintln!("cargo xtask doctor | check [file] | licences | new-app <id> <name> [icon]\n  such as: cargo xtask new-app agenda \"Agenda\" calendar-days");
             ExitCode::FAILURE
         }
     }

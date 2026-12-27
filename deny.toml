@@ -22,6 +22,9 @@ ignore = [
     # ringbuf 0.4: a double free when dropping an element panics. librqbit-utp, the only one that uses it, keeps bytes in it
     # (`SharedRb<Heap<u8>>`), whose drop does nothing. Goes when librqbit-utp takes ringbuf 0.5.2 or later
     { id = "RUSTSEC-2026-0293", reason = "only bytes are kept in it, whose drop cannot panic; pulled in by librqbit-utp 0.7" },
+    # zbus: a message on D-Bus can cut a program off from it. Only on Linux: no program for Windows has it. There it carries the file
+    # dialogs (ashpd, which can take 6.9) and what screen readers are told (accesskit_unix 0.24, held to 5.x). Goes when both can move
+    { id = "RUSTSEC-2026-0724", reason = "Linux only, and a program loses dialogs at worst; accesskit_unix 0.24 holds zbus to 5.x" },
 ]
 
 [licenses]

@@ -1,8 +1,8 @@
 # Writes a version of the suite into a folder: the packed programs with their list, which installed suites update from, and the installer
-# for who does not have it yet. Raise the version in crates\apps\Cargo.toml and build the suite with --release first.
+# for who does not have it yet. Raise the version in crates\apps\Cargo.toml and run scripts\build-release.ps1 first.
 #   scripts\release-suite.ps1 -Notes notes.txt -Key D:\keys\suite.txt
 # It publishes nothing. docs\updates.md tells what to do with the folder.
-param([string]$Build = 'target\release', [string]$Out = 'dist\release', [string]$Notes, [string]$Key)
+param([string]$Build = 'target\publish\release', [string]$Out = 'dist\release', [string]$Notes, [string]$Key)
 $ErrorActionPreference = 'Stop'
 $Build = (Resolve-Path $Build).Path
 $full = { param($p) $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p) }

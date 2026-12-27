@@ -27,16 +27,25 @@ or to an installer.
 
 ## Making one
 
+Raise the version in `crates/apps/Cargo.toml` and push it. Actions > Release build builds that commit on a clean machine of GitHub's, which never
+sees the key. Download its programs, check them against `SHA256SUMS`, and pack them with `-Build <their folder>`. Or build on this PC with the first line:
+
 ```
-cargo build --release -p rf-app -p rf-elevate -p rf-shellguard -p apps
+scripts/build-release.ps1
 scripts/release-suite.ps1 -Notes notes.txt -Key D:\keys\suite.txt
+gh release create v0.2.0 (Get-ChildItem dist\release).FullName --title "Lioz 0.2.0" --notes-file notes.txt
 ```
 
-It writes `dist/release`, with `Setup.exe` for new PCs, and publishes nothing.
+The first builds in `target/publish`, with no path of this PC left in the programs. The second writes `dist/release`, with `Setup.exe` for new PCs,
+and publishes nothing. The third publishes every file of the folder, which must be empty of an older version: installed suites look at the files
+of the newest release that is not marked as a trial.
+
+`cargo xtask licences` writes `crates/apps/libraries.txt`, the licences of the libraries, which is installed with the programs. `cargo xtask check`
+fails when it does not fit `Cargo.lock`.
 
 `setup.exe key D:\keys\suite.txt` makes the key, once. The secret half stays out of the repository, with a copy somewhere safe: suites that
-trust it take nothing signed by another. The public half and the address go into `crates/apps/release.txt`. Both are still empty: where the
-versions are published is the user's choice.
+trust it take nothing signed by another. The public half and the address, the releases of
+`reversodoavesso/lioz-suite`, are in `crates/apps/release.txt`.
 
 ## Trying it
 

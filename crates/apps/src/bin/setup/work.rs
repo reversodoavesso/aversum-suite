@@ -492,8 +492,11 @@ pub fn restart_dock() -> std::io::Result<()> {
 }
 
 /// They go wherever the programs go.
-const LICENCES: [(&str, &str); 2] =
-    [("LICENSE.txt", include_str!("../../../../../LICENSE")), ("THIRD-PARTY-NOTICES.md", include_str!("../../../../../THIRD-PARTY-NOTICES.md"))];
+const LICENCES: [(&str, &str); 3] = [
+    ("LICENSE.txt", include_str!("../../../../../LICENSE")),
+    ("THIRD-PARTY-NOTICES.md", include_str!("../../../../../THIRD-PARTY-NOTICES.md")),
+    ("LIBRARIES.txt", include_str!("../../../libraries.txt")),
+];
 
 /// What the file manager starts with. Its settings are beside itself.
 const FILES_SETTINGS: &str = r#"language = "system"
