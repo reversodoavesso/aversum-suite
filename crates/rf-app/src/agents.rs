@@ -260,7 +260,10 @@ mod tests {
 
     #[test]
     fn a_question_names_every_item_and_nothing_that_is_not_there() {
-        let dir = std::env::temp_dir().join(format!("lioz-agents-{}", std::process::id()));
+        // The folder of temporary files may come by its short name, which is not taken: the whole one, without the `\\?\` in front.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let temp = temp.to_str().unwrap().trim_start_matches(r"\\?\");
+        let dir = Path::new(temp).join(format!("lioz-agents-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("para")).unwrap();
         let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
         std::fs::write(&a, "a").unwrap();

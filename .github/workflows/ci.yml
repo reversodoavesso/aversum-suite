@@ -15,7 +15,7 @@ jobs:
         with:
           shared-key: test
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
   build:
     # The release build on a runner of its own, beside the tests: after them on the same runner it added ~20 minutes to every run
