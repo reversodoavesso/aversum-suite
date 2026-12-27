@@ -69,4 +69,6 @@ if (-not (Test-Path "$To\data\settings.toml")) {
     )
     [IO.File]::WriteAllText("$To\data\settings.toml", ($settings -join "`n") + "`n")
 }
+# Windows examines each new program before it first runs, for some seconds. From now on in the background, and not when it is opened.
+if (Test-Path "$To\setup.exe") { Start-Process "$To\setup.exe" ready -WindowStyle Hidden }
 "installed in $To"

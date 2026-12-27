@@ -34,6 +34,19 @@ use gpui::{AnyWindowHandle, App, Bounds, Entity, Global, Pixels, Render, Window}
 
 const HOTKEYS: [&str; 2] = ["alt-space", "ctrl-alt-space"];
 
+/// The programs open at once also after the PC started again: Windows examines them now, and not when the user opens one.
+fn ready() {
+    let _ = std::thread::Builder::new().name("ready".into()).spawn(|| {
+        // After the dock itself is on screen.
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let mut setup = std::process::Command::new(match std::env::current_exe() { Ok(here) => here.with_file_name("setup.exe"), Err(_) => return });
+        std::os::windows::process::CommandExt::creation_flags(&mut setup, 0x0800_0000 /* CREATE_NO_WINDOW */ | 0x4000 /* BELOW_NORMAL_PRIORITY_CLASS */);
+        if let Err(e) = setup.arg("ready").status() {
+            eprintln!("the programs were not made ready: {e}");
+        }
+    });
+}
+
 /// A dock with data of its own is a test: it leaves the keyboard and Windows' settings alone.
 fn apart() -> bool {
     std::env::var_os("SUITE_DATA_DIR").is_some()
@@ -279,6 +292,7 @@ fn main() {
         apps::plan::keep_watch();
         if !apart() {
             apps::updates::keep_watch();
+            ready();
         }
         launcher::load(cx);
         if let Err(e) = bar::open(cx) {

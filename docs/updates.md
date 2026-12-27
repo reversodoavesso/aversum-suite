@@ -40,6 +40,9 @@ The first builds in `target/publish`, with no path of this PC left in the progra
 and publishes nothing. The third publishes every file of the folder, which must be empty of an older version: installed suites look at the files
 of the newest release that is not marked as a trial.
 
+Windows examines a program it does not know when it first runs, for about 3 s each, one at a time. So the setup has them examined in the
+background after it brought them, and the dock when it starts (`setup.exe ready`, `system::ready`): the first opening then takes 0.1 s.
+
 `cargo xtask licences` writes `crates/apps/libraries.txt`, the licences of the libraries, which is installed with the programs. `cargo xtask check`
 fails when it does not fit `Cargo.lock`.
 

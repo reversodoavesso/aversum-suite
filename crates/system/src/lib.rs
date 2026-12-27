@@ -18,6 +18,7 @@ pub mod disk;
 pub mod held;
 #[cfg(any(target_os = "linux", test))]
 mod line;
+pub mod ready;
 
 /// The name of this PC, as the user knows it.
 pub fn computer_name() -> Option<String> {

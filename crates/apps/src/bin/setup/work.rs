@@ -574,7 +574,39 @@ pub fn settle() -> Result<()> {
     about(&root)?;
     registry::apply(&root, &present().replace)?;
     lists(&root)?;
-    settled(&root)
+    settled(&root)?;
+    ready_soon(&root);
+    Ok(())
+}
+
+/// Every program that is here opens at once the next time, also the first one. It takes a minute or so when all are new.
+pub fn ready(root: &Path) {
+    // One at a time. The programs may have changed since the other one began, so this one comes after it.
+    let turn = std::env::temp_dir().join(format!("{}-ready", apps::SUITE));
+    let Some(_turn) = (0..180).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        system::held::hold(&turn, false).ok()
+    }) else { return };
+    // The one that the setup offers to open goes first.
+    let ids = ["dock"].into_iter().chain(catalog::items().map(|i| i.id).filter(|id| *id != "dock"));
+    for program in ids.flat_map(catalog::files).map(|(_, f)| root.join(f)) {
+        // (one may have gone meanwhile)
+        if program.is_file() && let Err(e) = system::ready::examine(&program) {
+            eprintln!("{}: {e}", program.display());
+        }
+    }
+}
+
+/// [`ready`] in another process, which nobody waits for.
+fn ready_soon(root: &Path) {
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    const QUIET: u32 = 0x0800_0000 | 0x4000; // no window, below normal priority
+    let started = std::process::Command::new(root.join(SETUP)).arg("ready").creation_flags(QUIET).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    if let Err(e) = started {
+        eprintln!("the programs were not made ready: {e}");
+    }
 }
 
 fn settled(root: &Path) -> Result<()> {
@@ -650,8 +682,11 @@ pub fn run(source: &Source, plan: &Plan, told: &Told) -> Report {
                 report.failed.push(t!("Os programas são os novos, mas os textos e os atalhos podem ser os antigos. Abra a Central de novo para terminar.").into());
             }
         }
-    } else if let Err(e) = lists(&root).and_then(|()| settled(&root)) {
-        report.failed.push(tf!("O menu Iniciar não foi atualizado: {e:#}"));
+    } else {
+        if let Err(e) = lists(&root).and_then(|()| settled(&root)) {
+            report.failed.push(tf!("O menu Iniciar não foi atualizado: {e:#}"));
+        }
+        ready_soon(&root);
     }
     let going: Vec<_> = plan.remove.iter().filter_map(|p| catalog::find_native(p)).collect();
     if !report.failed.is_empty() {
@@ -787,8 +822,10 @@ mod tests {
             fs::write(from.join(file), format!("{file} {mark}").repeat(3000)).unwrap();
         }
         crate::pack::release(&from, &to, "news", None).unwrap();
+        // (`updates` has the tests of the signature)
+        let list = updates::List::read(&fs::read(to.join(updates::LIST)).unwrap()).unwrap();
         let shelf = Shelf::Folder(to);
-        let list = shelf.list().unwrap();
+        assert!(shelf.list().is_err(), "a version with no signature is not taken");
         Source::Shelf(shelf, list)
     }
 

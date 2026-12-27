@@ -42,6 +42,8 @@ fn order(args: &[String]) -> Result<()> {
         ["off"] => registry::apply(&root, &BTreeSet::new())?,
         // The names of the Start menu, after the language changed.
         ["names"] => registry::start_menu(&root)?,
+        // The dock asks for it when it starts, and `install-suite.ps1` at its end.
+        ["ready"] => work::ready(&root),
         // The end of an update, which the new setup does after the old one brought it.
         ["settle"] => work::settle()?,
         ["pack", build, to] | ["pack", build, to, _] => {

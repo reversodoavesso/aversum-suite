@@ -2,7 +2,8 @@
 //!
 //! Making the card's device is most of what a small app does before it is seen: 215 of 315 ms on the PC this was measured on, for Windows'
 //! software renderer one or two. So where the card is slow, the first frames are drawn on the CPU and the card takes over as soon as it is
-//! ready, which cannot be seen. How long the card took is kept for the whole suite: the first app ever opened waits for it.
+//! ready, which cannot be seen. How long the card took is kept for the whole suite. The first app ever opened does not know it, and does not
+//! wait either.
 //!
 //! For programs with one window. With several, as in the dock, some would stay empty when the card takes over.
 
@@ -34,7 +35,7 @@ pub fn ask() {
     hybrid::set_fast_start(match std::env::var("SUITE_FAST_START").as_deref() {
         Ok("1") => true,
         Ok("0") => false,
-        _ => std::fs::read_to_string(file()).ok().and_then(|t| read(&t)).is_some_and(|ms| ms >= SLOW),
+        _ => std::fs::read_to_string(file()).ok().and_then(|t| read(&t)).is_none_or(|ms| ms >= SLOW),
     });
 }
 
