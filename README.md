@@ -7,8 +7,12 @@ them can take the place of the ones Windows brings. "Lioz" is a working name.
 
 ![The App Center, where the programs are opened, installed, removed and updated](docs/preview/app-center.png)
 
-> **Early days.** There is no download yet: build it from here. The programs are not signed. The file manager moves and deletes real files,
-> and the dock hides Windows' taskbar when you let it. Try both on something you can lose first.
+**[Download the installer](https://github.com/reversodoavesso/lioz-suite/releases/latest/download/Setup.exe)** for Windows 11 on x64, or see
+[every version](https://github.com/reversodoavesso/lioz-suite/releases). You choose which programs to install and which of them take the place of
+Windows' own, and the App Center brings new versions when you ask for them.
+
+> **Early days.** The programs have no publisher certificate, so Windows warns about the installer when you open it. The file manager moves and
+> deletes real files, and the dock hides Windows' taskbar when you let it. Try both on something you can lose first.
 
 ## The programs
 
@@ -62,7 +66,7 @@ automated tests: [docs/systems.md](docs/systems.md).
 
 ## Not done yet
 
-- Signed installers and an address that new versions come from
+- Programs signed with a certificate that Windows knows
 - Clipboard history, screen capture, virtual desktops, whole-disk search, and a dock on every monitor
 - Taking the place of Explorer as the Windows shell
 

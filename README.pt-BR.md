@@ -7,8 +7,12 @@ dia, e muitos podem tomar o lugar dos que vêm no Windows. "Lioz" é um nome pro
 
 ![A Central de aplicativos, onde os programas são abertos, instalados, removidos e atualizados](docs/preview/app-center.png)
 
-> **Projeto no começo.** Ainda não há o que baixar: compile a partir daqui. Os programas não têm assinatura digital. O gerenciador de arquivos move e
-> apaga arquivos de verdade, e o Dock esconde a barra de tarefas do Windows quando você deixa. Experimente antes com algo que possa perder.
+**[Baixar o instalador](https://github.com/reversodoavesso/lioz-suite/releases/latest/download/Setup.exe)** para Windows 11 em x64, ou ver
+[todas as versões](https://github.com/reversodoavesso/lioz-suite/releases). Você escolhe quais programas instalar e quais tomam o lugar dos do Windows,
+e a Central de aplicativos traz as versões novas quando você pede.
+
+> **Projeto no começo.** Os programas não têm certificado de fornecedor, e por isso o Windows dá um aviso ao abrir o instalador. O gerenciador de
+> arquivos move e apaga arquivos de verdade, e o Dock esconde a barra de tarefas do Windows quando você deixa. Experimente antes com algo que possa perder.
 
 ## Os programas
 
@@ -62,7 +66,7 @@ automáticos: [docs/systems.md](docs/systems.md).
 
 ## O que ainda falta
 
-- Instaladores assinados e um endereço de onde venham as versões novas
+- Programas assinados com um certificado que o Windows conheça
 - Histórico da área de transferência, captura de tela, áreas de trabalho virtuais, busca no disco inteiro e um Dock em cada monitor
 - Tomar o lugar do Explorer como shell do Windows
 
