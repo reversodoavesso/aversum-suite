@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Program and version
-      description: Which program of the suite, and the version that the App Center shows under Updates (for example "Text editor, 0.2.0"). Built it yourself? Say from which commit.
+      description: Which program of the suite, and the version that the App Center shows under Updates (for example "Text editor, 0.2.1"). Built it yourself? Say from which commit.
     validations:
       required: true
   - type: input
