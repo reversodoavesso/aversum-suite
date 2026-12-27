@@ -120,7 +120,7 @@ The source holds none. A build takes along the ones its owner puts in `local/def
 
 ## Programs that a build of one's own may have beside it
 
-What the App Center of the suite brings has none of these.
+None of these is in the repository of the suite.
 
 They are separate programs that the app starts when needed. They are not linked into it. Their license texts are in
 `licenses` in the portable folder.

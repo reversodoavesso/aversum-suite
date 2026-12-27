@@ -44,18 +44,6 @@ pub struct List {
     #[serde(default)]
     pub notes: String,
     pub entries: Vec<Entry>,
-    /// Programs that are not of the suite and come from the same place. Suites that do not know of them pass over this.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub beside: Vec<Extra>,
-}
-
-/// A program beside the suite, with a version of its own.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Extra {
-    pub id: String,
-    pub version: String,
-    /// The program and the texts that go with it.
-    pub entries: Vec<Entry>,
 }
 
 impl List {
@@ -66,10 +54,6 @@ impl List {
 
     pub fn entry(&self, file: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.file == file)
-    }
-
-    pub fn extra(&self, id: &str) -> Option<&Extra> {
-        self.beside.iter().find(|b| b.id == id && numbers(&b.version).is_some())
     }
 }
 
@@ -160,11 +144,7 @@ pub fn is_newer(a: &str, than: &str) -> bool {
 /// The version of the suite in this folder, as its setup says. Read from the file itself: asked for a program that runs, Windows answers
 /// with what runs, also after another file took its place.
 pub fn installed(root: &Path) -> Option<String> {
-    version_of(&root.join("setup.exe"))
-}
-
-pub fn version_of(program: &Path) -> Option<String> {
-    version_in(&std::fs::read(program).ok()?)
+    version_in(&std::fs::read(root.join("setup.exe")).ok()?)
 }
 
 /// The number that `build.rs` puts in a program. It begins with a mark, and the resources are the last to have one.

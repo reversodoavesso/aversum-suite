@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use apps::updates::{self, Entry, Extra, LONGEST, List};
+use apps::updates::{self, Entry, LONGEST, List};
 
 use super::catalog;
 
@@ -79,16 +79,12 @@ fn names(build: &Path) -> Result<Vec<String>> {
     let missing: Vec<_> = names.iter().map(String::as_str).chain([SETUP]).filter(|n| !build.join(n).is_file()).collect();
     ensure!(missing.is_empty(), "not built: {}", missing.join(", "));
     ensure!(Pack::open(&build.join(SETUP))?.is_none(), "{SETUP} already carries programs");
-    no_home(build, names.iter().map(String::as_str).chain([SETUP]))?;
-    Ok(names)
-}
-
-fn no_home<'a>(build: &Path, files: impl Iterator<Item = &'a str>) -> Result<()> {
-    let Some(home) = dirs::home_dir() else { return Ok(()) };
-    for file in files {
-        ensure!(!names_folder(&std::fs::read(build.join(file))?, &home), "{file} tells the name of this user's folder: build with scripts/build-release.ps1");
+    if let Some(home) = dirs::home_dir() {
+        for file in names.iter().map(String::as_str).chain([SETUP]) {
+            ensure!(!names_folder(&std::fs::read(build.join(file))?, &home), "{file} tells the name of this user's folder: build with scripts/build-release.ps1");
+        }
     }
-    Ok(())
+    Ok(names)
 }
 
 /// Whether the path of a folder is somewhere in a program, as the compiler leaves those of the sources.
@@ -113,7 +109,7 @@ pub fn write(build: &Path, to: &Path, notes: &str, secret: Option<&str>) -> Resu
     let plain = std::fs::read(build.join(SETUP))?;
     out.write_all(&plain)?;
     let plain = Entry { file: SETUP.into(), size: plain.len() as u64, at: 0, packed: 0, sha256: updates::hash_of(&plain[..])? };
-    let mut list = List { version: updates::VERSION.into(), notes: notes.into(), entries: vec![plain], ..Default::default() };
+    let mut list = List { version: updates::VERSION.into(), notes: notes.into(), entries: vec![plain] };
     for file in names {
         let at = out.stream_position()?;
         list.entries.push(Entry { at, ..pack_one(build, &file, &mut out)? });
@@ -150,20 +146,12 @@ pub fn shelved(file: &str) -> String {
 /// list and is refused. `secret` signs it.
 pub fn release(build: &Path, to: &Path, notes: &str, secret: Option<&str>) -> Result<u64> {
     let names = names(build)?;
-    let versions = catalog::BESIDE.iter().map(|b| beside(build, b)).collect::<Result<Vec<_>>>()?;
     std::fs::create_dir_all(to)?;
     let mut list = List { version: updates::VERSION.into(), notes: notes.into(), ..Default::default() };
-    let put = |file: &str| -> Result<Entry> {
-        let mut bytes = Vec::new();
-        let entry = pack_one(build, file, &mut bytes)?;
-        std::fs::write(to.join(shelved(file)), bytes)?;
-        Ok(entry)
-    };
     for file in names.iter().map(String::as_str).chain([SETUP]) {
-        list.entries.push(put(file)?);
-    }
-    for (b, version) in catalog::BESIDE.iter().zip(versions) {
-        list.beside.push(Extra { id: b.item.id.into(), version, entries: b.files.iter().map(|(file, _)| put(file)).collect::<Result<_>>()? });
+        let mut bytes = Vec::new();
+        list.entries.push(pack_one(build, file, &mut bytes)?);
+        std::fs::write(to.join(shelved(file)), bytes)?;
     }
     let text = serde_json::to_string_pretty(&list)?;
     match signature(text.as_bytes(), secret)? {
@@ -174,15 +162,7 @@ pub fn release(build: &Path, to: &Path, notes: &str, secret: Option<&str>) -> Re
         },
     }
     apps::write_whole(&to.join(updates::LIST), &text).context(updates::LIST)?;
-    Ok(list.entries.iter().chain(list.beside.iter().flat_map(|b| &b.entries)).map(|e| e.packed).sum())
-}
-
-/// The version of a program beside the suite, when all that goes with it is in the build.
-fn beside(build: &Path, it: &catalog::Beside) -> Result<String> {
-    let missing: Vec<_> = it.files.iter().map(|f| f.0).filter(|n| !build.join(n).is_file()).collect();
-    ensure!(missing.is_empty(), "not built: {}", missing.join(", "));
-    no_home(build, it.files.iter().map(|f| f.0))?;
-    updates::version_of(&build.join(it.files[0].0)).with_context(|| format!("{} tells no version", it.files[0].0))
+    Ok(list.entries.iter().map(|e| e.packed).sum())
 }
 
 #[cfg(test)]
@@ -203,15 +183,6 @@ pub mod tests {
             std::fs::write(dir.join(&file), format!("this is {file} ").repeat(500)).unwrap();
         }
         std::fs::write(dir.join(SETUP), b"the plain setup, as it was built").unwrap();
-        for (file, _) in catalog::BESIDE.iter().flat_map(|b| b.files) {
-            std::fs::write(dir.join(file), numbered(file, [1, 2, 3])).unwrap();
-        }
-    }
-
-    /// Something with the number that Windows keeps in a program.
-    pub fn numbered(text: &str, v: [u8; 3]) -> Vec<u8> {
-        let number = [0xbd, 0x04, 0xef, 0xfe, 0, 0, 1, 0, v[1], 0, v[0], 0, 0, 0, v[2], 0];
-        [text.repeat(300).as_bytes(), &number].concat()
     }
 
     pub fn folder(name: &str) -> PathBuf {

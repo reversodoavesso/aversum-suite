@@ -213,30 +213,6 @@ pub fn start_menu(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The shortcut of a program beside the suite: it is not in the suite's folder of the Start menu.
-fn beside_link(it: &catalog::Beside) -> Result<std::path::PathBuf> {
-    Ok(place::start_folder()?.with_file_name(format!("{}.lnk", lang::say(it.item.name))))
-}
-
-pub fn start_beside(root: &Path, it: &catalog::Beside) -> Result<()> {
-    let link = beside_link(it)?;
-    // One that works stays, ours or of the user for a copy somewhere else.
-    if rf_win::shortcut::resolve(&link).is_ok_and(|to| to.target.as_path().is_file()) {
-        return Ok(());
-    }
-    std::fs::create_dir_all(link.parent().context("no folder")?)?;
-    rf_win::shortcut::create(&link, &it.program(root)).with_context(|| format!("shortcut of {}", it.item.id))
-}
-
-/// Takes the shortcut away when it is of this program.
-pub fn leave_beside(root: &Path, it: &catalog::Beside) -> Result<()> {
-    let link = beside_link(it)?;
-    if rf_win::shortcut::resolve(&link).is_ok_and(|to| to.target.as_path() == it.program(root)) {
-        std::fs::remove_file(link)?;
-    }
-    Ok(())
-}
-
 fn dock_name() -> String {
     format!("{} Dock", apps::SUITE)
 }
@@ -536,23 +512,6 @@ mod tests {
         std::fs::write(before_file(), "{ damaged").unwrap();
         apply(&root, &BTreeSet::new()).unwrap();
         assert!(!is_on("lock") && read(DESKTOP, SAVER[0]).is_none());
-
-        // One beside the suite has its shortcut outside of the suite's folder, and only its own goes with it.
-        let it = &catalog::BESIDE[0];
-        std::fs::create_dir_all(it.home(&root)).unwrap();
-        std::fs::write(it.program(&root), "").unwrap();
-        start_beside(&root, it).unwrap();
-        let link = dir.join("Reelioz.lnk");
-        assert!(link.is_file());
-        leave_beside(&root, it).unwrap();
-        assert!(!link.exists());
-        rf_win::shortcut::create(&link, &root.join("setup.exe")).unwrap();
-        leave_beside(&root, it).unwrap();
-        assert!(link.exists());
-        std::fs::write(root.join("setup.exe"), "").unwrap();
-        start_beside(&root, it).unwrap();
-        leave_beside(&root, it).unwrap();
-        assert!(link.exists(), "a shortcut of the user that works stays theirs");
 
         list_in_windows(&root, 4096).unwrap();
         apply(&root, &BTreeSet::new()).unwrap();

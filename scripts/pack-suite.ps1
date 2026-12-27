@@ -8,9 +8,7 @@ function Test-Suite([string[]]$File) {
     Push-Location (Split-Path $PSScriptRoot)
     try { & cargo xtask check @File | Out-Host; return $LASTEXITCODE -eq 0 } finally { Pop-Location }
 }
-# Reelioz is not in the installer, and goes with the same version: it is looked at here too.
-$beside = @(Join-Path $Build 'reelioz.exe' | Where-Object { Test-Path $_ })
-if (-not (Test-Suite $beside)) { throw 'The installer was not written: a check failed.' }
+if (-not (Test-Suite)) { throw 'The installer was not written: a check failed.' }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 # It is a program with windows: PowerShell waits for it only when told to.

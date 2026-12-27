@@ -9,9 +9,6 @@ The whole suite has one version, the one of `crates/apps/Cargo.toml`. A version 
 size and SHA-256 of each program), `list.sig` (its Ed25519 signature) and one `.zst` file for each program. Any place that serves files by
 name can hold it: a folder of the PC, a web server, the files of a GitHub release.
 
-The list also has, apart, the programs beside the suite, each with a version of its own: Reelioz, under the GPL, with its licences and the address
-of its source. The suites up to 0.2.1 pass over that part. The installer does not carry it.
-
 ## How it is brought in
 
 | Step | What holds |
@@ -25,17 +22,13 @@ of its source. The suites up to 0.2.1 pass over that part. The installer does no
 
 A program that runs goes on with its old file until it closes; the window tells which. Only one window works at a time.
 
-Reelioz comes only when the user presses its button, into `Programs\Reelioz`, and changes together with the suite once it is there. Only the files that
-came are touched, as listed in `BESIDE` of `setup/catalog.rs`: what the user put in that folder stays, also when Reelioz or the suite is taken away.
-
 An installer that opens on a PC with the suite is a version too: it offers itself. In "Atualizações" the user can point to another folder
 or to an installer.
 
 ## Making one
 
-Raise the version in `crates/apps/Cargo.toml` and push it. Actions > Release build builds that commit on two clean machines of GitHub's, which never
-see the key: one makes the suite, the other Reelioz. Download both into one folder, check them against the two `SHA256SUMS` files, and pack them with
-`-Build <that folder>`. The tag has to be of the commit that was built: it is where the source of Reelioz is said to be. Or build on this PC with the first line:
+Raise the version in `crates/apps/Cargo.toml` and push it. Actions > Release build builds that commit on a clean machine of GitHub's, which never
+sees the key. Download its programs, check them against `SHA256SUMS`, and pack them with `-Build <their folder>`. Or build on this PC with the first line:
 
 ```
 scripts/build-release.ps1

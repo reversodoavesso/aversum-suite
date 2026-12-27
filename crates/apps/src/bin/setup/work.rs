@@ -12,7 +12,7 @@ use apps::updates::{self, Entry, List, Shelf};
 use rf_win::control::programs::{self, Packaged, Way};
 use serde::{Deserialize, Serialize};
 
-use super::{catalog::{self, Beside, FILES, Native}, pack::{Pack, SETUP, shelved}, place, registry, words};
+use super::{catalog::{self, FILES, Native}, pack::{Pack, SETUP, shelved}, place, registry, words};
 
 /// Where the programs come from.
 #[derive(Clone, Debug)]
@@ -65,21 +65,9 @@ impl Source {
     fn entry(&self, file: &str) -> Option<&Entry> {
         match self {
             Self::Pack(p) => p.list.entry(file),
-            Self::Shelf(_, list) => list.entry(file).or_else(|| list.beside.iter().flat_map(|b| &b.entries).find(|e| e.file == file)),
+            Self::Shelf(_, list) => list.entry(file),
             _ => None,
         }
-    }
-
-    /// The version of a program beside the suite, when it is here whole. An installer has none.
-    fn beside(&self, it: &Beside) -> Option<&str> {
-        let Self::Shelf(_, list) = self else { return None };
-        list.extra(it.item.id).filter(|e| it.files.iter().all(|(file, _)| e.entries.iter().any(|e| e.file == *file))).map(|e| &*e.version)
-    }
-
-    /// How many bytes it takes.
-    pub fn beside_size(&self, it: &Beside) -> Option<u64> {
-        self.beside(it)?;
-        it.files.iter().map(|(file, _)| self.file_size(file)).sum()
     }
 
     fn file_size(&self, file: &str) -> Option<u64> {
@@ -121,8 +109,8 @@ impl Source {
                 let e = p.list.entry(file).with_context(missing)?;
                 e.unpack(p.at(e)?, to, step)
             }
-            Self::Shelf(shelf, _) => {
-                let e = self.entry(file).with_context(missing)?;
+            Self::Shelf(shelf, list) => {
+                let e = list.entry(file).with_context(missing)?;
                 e.unpack(shelf.open(&shelved(file)).map_err(anyhow::Error::msg)?, to, step)
             }
             Self::Folder(dir) => step(fs::copy(dir.join(file), to).with_context(|| file.to_string())?),
@@ -149,8 +137,6 @@ pub enum Standing {
     Same,
     /// The version that is here, but some of its files are others.
     Uneven,
-    /// The suite is whole, and a program beside it has another version.
-    Beside,
     /// Nothing is brought from it: the suite does not go back.
     Older,
 }
@@ -163,8 +149,6 @@ pub struct Offer {
     pub version: String,
     /// The installed programs that change.
     pub change: BTreeSet<&'static str>,
-    /// Those beside the suite that are installed and change.
-    pub beside: BTreeSet<&'static str>,
     /// What has to come for them.
     pub bytes: u64,
 }
@@ -180,40 +164,18 @@ impl Offer {
         let here = updates::installed(root).unwrap_or_else(|| "0.0.0".into());
         let order = updates::compare(&version, &here)?;
         if order.is_lt() {
-            return Some(Self { source, standing: Standing::Older, version, change: BTreeSet::new(), beside: BTreeSet::new(), bytes: 0 });
+            return Some(Self { source, standing: Standing::Older, version, change: BTreeSet::new(), bytes: 0 });
         }
         let ids: BTreeSet<_> = catalog::items().map(|i| i.id).filter(|id| catalog::installed(root, id).is_some()).collect();
         let files = needed(&source, root, &ids);
         let change = ids.into_iter().filter(|id| catalog::files(id).iter().any(|(f, _)| files.iter().any(|(n, _)| n == f))).collect();
-        let more: Vec<_> = catalog::BESIDE.iter().filter(|b| b.installed(root).is_some()).map(|b| (b.item.id, needed_beside(&source, root, b))).filter(|(_, files)| !files.is_empty()).collect();
-        let standing = if order.is_gt() { Standing::Newer } else if !files.is_empty() { Standing::Uneven } else if more.is_empty() { Standing::Same } else { Standing::Beside };
-        let bytes = files.iter().chain(more.iter().flat_map(|(_, files)| files)).map(|(f, _)| source.weight(f)).sum();
-        Some(Self { standing, version, change, beside: more.into_iter().map(|(id, _)| id).collect(), bytes, source })
+        let standing = if order.is_gt() { Standing::Newer } else if files.is_empty() { Standing::Same } else { Standing::Uneven };
+        Some(Self { standing, version, change, bytes: files.iter().map(|(f, _)| source.weight(f)).sum(), source })
     }
 
     pub fn has(&self, id: &str) -> bool {
         self.standing != Standing::Older && self.source.size(id).is_some()
     }
-
-    pub fn has_beside(&self, it: &Beside) -> bool {
-        self.standing != Standing::Older && self.source.beside(it).is_some()
-    }
-
-    /// The programs beside the suite that change, with the version that comes.
-    pub fn besides(&self) -> impl Iterator<Item = (&'static Beside, &str)> {
-        self.beside.iter().filter_map(|id| catalog::find_beside(id)).filter_map(|b| Some((b, self.source.beside(b)?)))
-    }
-}
-
-/// The files of a program beside the suite that are not as the source has them. None when what is here is newer. The program goes last, as
-/// it tells the version.
-fn needed_beside(source: &Source, root: &Path, it: &Beside) -> Vec<(String, PathBuf)> {
-    let Some(version) = source.beside(it) else { return Vec::new() };
-    if it.installed(root).and_then(|p| updates::version_of(&p)).is_some_and(|here| updates::is_newer(&here, version)) {
-        return Vec::new();
-    }
-    let home = it.home(root);
-    it.files.iter().rev().map(|(file, to)| (file.to_string(), home.join(to))).filter(|(file, to)| !source.same(file, to)).collect()
 }
 
 /// The files of these programs that are not in their place as the source has them, and the setup, last: it says which version is here.
@@ -237,8 +199,6 @@ const INCOMING: &str = "incoming";
 
 /// Brings these files, all or none. First each comes beside the others and is checked, and nothing changes yet. Then they take their places,
 /// and when one cannot, those before it go back. A program that is running goes on with its old file: those are what it gives.
-///
-/// They wait in the suite's folder `root`, also those that go to a folder beside it, where the user may have files.
 fn bring(source: &Source, root: &Path, files: &[(String, PathBuf)], step: &mut dyn FnMut(&str, u64) -> Result<(), String>) -> Result<Vec<PathBuf>> {
     let dir = root.join(INCOMING);
     let _ = fs::remove_dir_all(&dir);
@@ -280,13 +240,8 @@ fn swap(dir: &Path, files: &[(String, PathBuf)]) -> Result<Vec<PathBuf>> {
 
 /// The old files of a program, from changes while it ran.
 fn olds(path: &Path) -> Vec<PathBuf> {
-    leftovers(path, ".old")
-}
-
-/// The files that are called as this one with an end and a number.
-fn leftovers(path: &Path, end: &str) -> Vec<PathBuf> {
     let Some((dir, name)) = path.parent().zip(path.file_name()) else { return Vec::new() };
-    let start = format!("{}{end}", name.to_string_lossy());
+    let start = format!("{}.old", name.to_string_lossy());
     let old = |f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().strip_prefix(&start).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())));
     fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()).filter(old).collect()
 }
@@ -330,40 +285,6 @@ fn sweep(root: &Path) -> Vec<PathBuf> {
     back
 }
 
-/// The leftovers of the files that the setup put for a program beside the suite, as [`sweep`] does in the suite's folder. Here only those names
-/// are ours.
-fn sweep_beside(root: &Path, it: &Beside) {
-    let home = it.home(root);
-    for path in it.files.iter().map(|(_, name)| home.join(name)) {
-        let mut old = leftovers(&path, ".old");
-        if !path.exists() {
-            old.sort();
-            if let Some(newest) = old.pop() {
-                let _ = fs::rename(newest, &path);
-            }
-        }
-        for f in old.into_iter().chain(leftovers(&path, ".gone")) {
-            let _ = fs::remove_file(f);
-        }
-    }
-}
-
-/// While it is there, the shortcut of a program beside the suite may not have been made.
-fn begun(root: &Path, it: &Beside) -> PathBuf {
-    root.join(format!("{UNSETTLED}-{}", it.item.id))
-}
-
-/// Gives why its shortcut was not made.
-fn settle_beside(root: &Path, it: &Beside) -> Result<()> {
-    if it.installed(root).is_some() {
-        registry::start_beside(root, it)?;
-    }
-    match fs::remove_file(begun(root, it)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
-}
-
 /// While it is there, the languages, shortcuts and kinds of file may not be those of the programs.
 const UNSETTLED: &str = "unsettled";
 
@@ -381,14 +302,6 @@ pub fn recover() {
     }
     // Another window that works now ends its own.
     let Ok(_alone) = alone(&root) else { return };
-    for b in catalog::BESIDE {
-        sweep_beside(&root, b);
-        if begun(&root, b).exists()
-            && let Err(e) = settle_beside(&root, b)
-        {
-            eprintln!("{}: {e:#}", b.item.id);
-        }
-    }
     let back = sweep(&root);
     if (!back.is_empty() || root.join(UNSETTLED).exists())
         && is_ours(&root)
@@ -413,8 +326,6 @@ pub struct Plan {
     pub replace: BTreeSet<&'static str>,
     /// Packages of Windows.
     pub remove: BTreeSet<&'static str>,
-    /// Those beside the suite that are brought too. One that is not named stays as it is.
-    pub beside: BTreeSet<&'static str>,
 }
 
 impl Plan {
@@ -440,8 +351,6 @@ pub struct Progress {
     pub done: f32,
     /// Nothing has changed yet, and the user can still give it up.
     pub waits: bool,
-    /// The suite has changed already, and what goes on is a program beside it.
-    pub rest: bool,
     /// The user gave it up.
     pub stop: bool,
 }
@@ -474,8 +383,7 @@ pub struct Report {
 impl Report {
     /// The programs that have to be opened again.
     pub fn to_reopen(&self, root: &Path) -> Vec<&'static catalog::Item> {
-        let beside = catalog::BESIDE.iter().filter(|b| self.busy.contains(&b.program(root))).map(|b| &b.item);
-        catalog::items().filter(|i| catalog::files(i.id).iter().any(|(_, f)| self.busy.contains(&root.join(f)))).chain(beside).collect()
+        catalog::items().filter(|i| catalog::files(i.id).iter().any(|(_, f)| self.busy.contains(&root.join(f)))).collect()
     }
 
     pub fn setup_changed(&self, root: &Path) -> bool {
@@ -683,8 +591,7 @@ pub fn ready(root: &Path) {
     }) else { return };
     // The one that the setup offers to open goes first.
     let ids = ["dock"].into_iter().chain(catalog::items().map(|i| i.id).filter(|id| *id != "dock"));
-    let beside = catalog::BESIDE.iter().filter_map(|b| b.installed(root));
-    for program in ids.flat_map(catalog::files).map(|(_, f)| root.join(f)).chain(beside) {
+    for program in ids.flat_map(catalog::files).map(|(_, f)| root.join(f)) {
         // (one may have gone meanwhile)
         if program.is_file() && let Err(e) = system::ready::examine(&program) {
             eprintln!("{}: {e}", program.display());
@@ -716,94 +623,6 @@ pub fn lists(root: &Path) -> Result<()> {
     registry::list_in_windows(root, bytes)
 }
 
-/// Puts a program beside the suite in its folder, with its shortcut, and tells its files that go on with the old one. `Ok(false)`: the user gave it
-/// up, and it is as it was. The bar goes on from where it is.
-fn install_beside(source: &Source, root: &Path, it: &Beside, told: &Told, report: &mut Report) -> Result<bool> {
-    let home = it.home(root);
-    sweep_beside(root, it);
-    let from = told.lock().map_or(0., |t| t.done);
-    let files = needed_beside(source, root, it);
-    let whole = files.iter().filter_map(|(f, _)| source.file_size(f)).sum::<u64>().max(1) as f32;
-    let mut came = 0;
-    if !files.is_empty() {
-        fs::write(begun(root, it), "")?;
-        may_stop(told, true);
-        let mut gave_up = false;
-        let busy = bring(source, root, &files, &mut |_, n| {
-            came += n;
-            tell(told, tf!("Copiando {}", lang::say(it.item.name)), from + (0.95 - from) * came as f32 / whole);
-            gave_up = told.lock().is_ok_and(|t| t.stop);
-            if gave_up { Err("stopped".into()) } else { Ok(()) }
-        });
-        may_stop(told, false);
-        if busy.is_err() {
-            let _ = fs::remove_file(begun(root, it));
-            // Goes only when it is empty: it was made for this.
-            let _ = fs::remove_dir(&home);
-            if gave_up {
-                return Ok(false);
-            }
-        }
-        report.busy.extend(busy?);
-    }
-    ensure!(it.installed(root).is_some(), tf!("{} não foi copiado", lang::say(it.item.name)));
-    // The program is there all the same, and the next time the window opens it is tried again.
-    if let Err(e) = settle_beside(root, it) {
-        report.failed.push(tf!("O menu Iniciar não foi atualizado: {e:#}"));
-    }
-    Ok(true)
-}
-
-/// Brings only this program, and leaves the suite as it is.
-pub fn add_beside(source: &Source, it: &Beside, told: &Told) -> Report {
-    let root = place::root();
-    let mut report = Report::default();
-    tell(told, t!("Preparando"), 0.);
-    let _alone = match alone(&root) {
-        Ok(held) => held,
-        Err(e) => {
-            report.failed.push(format!("{e:#}"));
-            return report;
-        }
-    };
-    match install_beside(source, &root, it, told, &mut report) {
-        Ok(true) => ready_soon(&root),
-        Ok(false) => report.stopped = true,
-        Err(e) => report.failed.push(tf!("A cópia parou: {e:#}. Nada do Windows foi mudado.")),
-    }
-    tell(told, t!("Pronto"), 1.);
-    report
-}
-
-/// Takes away what was brought, and nothing that the user has beside it.
-fn clear_beside(root: &Path, it: &Beside) -> Result<()> {
-    let home = it.home(root);
-    // The shortcut first, while it can be told whose it is.
-    registry::leave_beside(root, it)?;
-    let files = it.files.iter().map(|(_, name)| home.join(name));
-    for (i, file) in files.flat_map(|f| [leftovers(&f, ".old"), leftovers(&f, ".gone"), vec![f]].concat()).enumerate() {
-        // One that is running goes to the folder for temporary files: here nothing may look for it again.
-        let away = || fs::rename(&file, std::env::temp_dir().join(format!("{}-{}-{}-{i}.old", it.item.id, std::process::id(), stamp())));
-        if file.exists() && fs::remove_file(&file).is_err() && away().is_err() {
-            leave(&file)?;
-        }
-    }
-    let _ = fs::remove_file(begun(root, it));
-    let _ = fs::remove_dir(&home);
-    Ok(())
-}
-
-pub fn remove_beside(it: &Beside, told: &Told) -> Report {
-    let root = place::root();
-    let mut report = Report::default();
-    tell(told, t!("Retirando os programas"), 0.5);
-    if let Err(e) = alone(&root).and_then(|_alone| clear_beside(&root, it)) {
-        report.failed.push(tf!("{} não foi retirado: {e:#}", lang::say(it.item.name)));
-    }
-    tell(told, t!("Pronto"), 1.);
-    report
-}
-
 /// Everything in `plan`. Nothing of Windows is removed when anything before it failed.
 pub fn run(source: &Source, plan: &Plan, told: &Told) -> Report {
     let root = place::root();
@@ -827,13 +646,7 @@ pub fn run(source: &Source, plan: &Plan, told: &Told) -> Report {
     }
     let plan = &plan;
     match install(source, &root, plan, told) {
-        Ok(busy) => {
-            report.busy = busy;
-            // One that came too late to stop the suite is not for what follows.
-            if let Ok(mut t) = told.lock() {
-                (t.stop, t.rest) = (false, true);
-            }
-        }
+        Ok(busy) => report.busy = busy,
         Err(_) if told.lock().is_ok_and(|t| t.stop) => {
             let _ = settled(&root);
             report.stopped = true;
@@ -875,15 +688,6 @@ pub fn run(source: &Source, plan: &Plan, told: &Told) -> Report {
         }
         ready_soon(&root);
     }
-    let beside: Vec<_> = plan.beside.iter().filter_map(|id| catalog::find_beside(id)).collect();
-    for it in &beside {
-        if let Err(e) = install_beside(source, &root, it, told, &mut report) {
-            report.failed.push(tf!("{} não foi copiado", lang::say(it.item.name)) + &format!(": {e:#}"));
-        }
-    }
-    if !beside.is_empty() {
-        ready_soon(&root);
-    }
     let going: Vec<_> = plan.remove.iter().filter_map(|p| catalog::find_native(p)).collect();
     if !report.failed.is_empty() {
         if !going.is_empty() {
@@ -923,12 +727,6 @@ pub fn uninstall(told: &Told) -> Report {
     }
     close_dock(&root);
     tell(told, t!("Retirando os programas"), 0.5);
-    // Without the setup nothing else would take these away.
-    for it in catalog::BESIDE {
-        if let Err(e) = clear_beside(&root, it) {
-            report.failed.push(tf!("{} não foi retirado: {e:#}", lang::say(it.item.name)));
-        }
-    }
     let setup = root.join("setup.exe");
     let files = catalog::items().flat_map(|i| catalog::files(i.id)).map(|(_, f)| root.join(f)).chain(LICENCES.map(|(name, _)| root.join(name))).chain([root.join(".portable"), root.join(UNSETTLED), setup]);
     // With what earlier changes left of programs that ran.
@@ -961,7 +759,7 @@ mod tests {
 
     #[test]
     fn an_app_of_windows_waits_for_ours() {
-        let mut plan = Plan { install: ["calculator", "viewer"].into(), replace: ["calculator", "dock"].into(), remove: ["Microsoft.WindowsCalculator", "Microsoft.Paint", "Microsoft.Copilot"].into(), ..Default::default() };
+        let mut plan = Plan { install: ["calculator", "viewer"].into(), replace: ["calculator", "dock"].into(), remove: ["Microsoft.WindowsCalculator", "Microsoft.Paint", "Microsoft.Copilot"].into() };
         plan.settle();
         assert_eq!(plan.replace, ["calculator"].into());
         assert_eq!(plan.remove, ["Microsoft.Copilot", "Microsoft.WindowsCalculator"].into());
@@ -1053,85 +851,6 @@ mod tests {
         assert_eq!(files[2].0, SETUP);
         install(&two, &root, &plan, &Told::default()).unwrap();
         assert!(text(&root, "viewer").starts_with("viewer.exe two") && !root.join(INCOMING).exists());
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// The same version of the suite, with this version of what is beside it.
-    fn beside_version(dir: &Path, mark: &str, v: [u8; 3]) -> Source {
-        let from = dir.join(format!("build-{mark}"));
-        let Source::Shelf(Shelf::Folder(to), _) = version(dir, mark) else { unreachable!() };
-        for (file, _) in catalog::BESIDE[0].files {
-            fs::write(from.join(file), crate::pack::tests::numbered(&format!("{file} {mark} "), v)).unwrap();
-        }
-        let suite: Vec<u8> = updates::VERSION.split('.').map(|n| n.parse().unwrap()).collect();
-        fs::write(from.join(SETUP), crate::pack::tests::numbered("the same setup", suite.try_into().unwrap())).unwrap();
-        fs::write(from.join("calculator.exe"), "the same calculator").unwrap();
-        crate::pack::release(&from, &to, "", None).unwrap();
-        let list = List::read(&fs::read(to.join(updates::LIST)).unwrap()).unwrap();
-        Source::Shelf(Shelf::Folder(to), list)
-    }
-
-    #[test]
-    fn a_program_beside_the_suite_comes_changes_and_goes_alone() {
-        let dir = folder("beside");
-        let root = dir.join("root");
-        let it = &catalog::BESIDE[0];
-        let (one, two) = (beside_version(&dir, "one", [0, 8, 7]), beside_version(&dir, "two", [0, 8, 8]));
-        let home = it.home(&root);
-        let put = |source: &Source, told: &Told| {
-            let files = needed_beside(source, &root, it);
-            bring(source, &root, &files, &mut |_, _| if told.lock().is_ok_and(|t| t.stop) { Err("stopped".into()) } else { Ok(()) })
-        };
-        let begins = |mark: &str| fs::read(it.program(&root)).unwrap().starts_with(format!("reelioz.exe {mark}").as_bytes());
-
-        // Those who do not have it are told of no change, and a suite that does not know of it reads the same list.
-        let plan = Plan { install: ["calculator"].into(), ..Default::default() };
-        install(&one, &root, &plan, &Told::default()).unwrap();
-        let offer = Offer::at(one.clone(), &root).unwrap();
-        assert!(offer.has_beside(it) && offer.beside.is_empty() && offer.standing == Standing::Same);
-        assert!(one.beside_size(it).unwrap() > 0 && Source::Folder(dir.join("build-one")).beside(it).is_none());
-
-        put(&one, &Told::default()).unwrap();
-        assert!(it.files.iter().all(|(_, f)| home.join(f).is_file()) && needed_beside(&one, &root, it).is_empty());
-        // What the user keeps there.
-        fs::create_dir_all(home.join("definitions")).unwrap();
-        fs::write(home.join("definitions/site.yml"), "mine").unwrap();
-        fs::write(home.join("ffmpeg.exe"), "mine").unwrap();
-        let kept = || fs::read_to_string(home.join("definitions/site.yml")).unwrap() == "mine" && fs::read_to_string(home.join("ffmpeg.exe")).unwrap() == "mine";
-
-        let offer = Offer::at(two.clone(), &root).unwrap();
-        assert!(offer.beside == [it.item.id].into() && offer.change.is_empty() && offer.bytes > 0 && offer.standing == Standing::Beside);
-        assert_eq!(offer.besides().map(|(b, v)| (b.item.id, v)).collect::<Vec<_>>(), [("reelioz", "0.8.8")]);
-        // Given up, it stays as it was.
-        let told = Told::default();
-        told.lock().unwrap().stop = true;
-        assert!(put(&two, &told).is_err() && begins("one"));
-        put(&two, &Told::default()).unwrap();
-        assert!(begins("two") && kept() && !home.join(INCOMING).exists());
-        // Never back.
-        assert!(needed_beside(&one, &root, it).is_empty());
-
-        // Names that the suite's own sweep would take away are the user's here. Only leftovers of our files go, and come back when needed.
-        fs::create_dir_all(home.join(INCOMING)).unwrap();
-        let theirs = ["incoming/film.mkv", "ffmpeg.exe.old1", "config.new", "x.gone5"];
-        for f in theirs {
-            fs::write(home.join(f), "mine").unwrap();
-        }
-        fs::write(home.join("Reelioz.exe.old3"), "").unwrap();
-        fs::write(home.join("Reelioz.exe.gone4"), "").unwrap();
-        sweep_beside(&root, it);
-        assert!(!home.join("Reelioz.exe.old3").exists() && !home.join("Reelioz.exe.gone4").exists());
-        fs::rename(it.program(&root), home.join("Reelioz.exe.old3")).unwrap();
-        sweep_beside(&root, it);
-        assert!(begins("two"));
-
-        for (_, file) in it.files {
-            clear(&home.join(file)).unwrap();
-        }
-        sweep_beside(&root, it);
-        assert!(it.installed(&root).is_none() && kept() && theirs.iter().all(|f| home.join(f).is_file()));
-        // The suite did not notice.
-        assert!(catalog::installed(&root, "calculator").is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 

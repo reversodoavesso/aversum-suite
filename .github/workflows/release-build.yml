@@ -1,6 +1,6 @@
 name: Release build
 
-# The programs of a version, built from a commit on clean machines that have nothing of the developer's. Only by hand: Actions > Release build >
+# The programs of a version, built from a commit on a clean machine that has nothing of the developer's. Only by hand: Actions > Release build >
 # Run workflow. It publishes nothing and knows no secret: the version is packed and signed where the key is (docs/updates.md).
 on:
   workflow_dispatch:
@@ -12,14 +12,6 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 120
-    strategy:
-      matrix:
-        # Reelioz is a workspace of its own, and takes as long as the suite
-        include:
-          - part: suite
-            artifact: programs
-          - part: reelioz
-            artifact: reelioz
     steps:
       - uses: actions/checkout@v4
       - name: Rust
@@ -30,17 +22,16 @@ jobs:
       - name: Build
         # (no cache: everything is made here)
         shell: powershell
-        run: scripts/build-release.ps1 -Only ${{ matrix.part }}
+        run: scripts/build-release.ps1
       - name: Sums
         shell: pwsh
         working-directory: target/publish/release
-        run: Get-ChildItem *.exe, reelioz-*.* | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Tee-Object SHA256SUMS-${{ matrix.part }}
+        run: Get-ChildItem *.exe | ForEach-Object { "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" } | Tee-Object SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}-${{ github.sha }}
+          name: programs-${{ github.sha }}
           path: |
             target/publish/release/*.exe
-            target/publish/release/reelioz-*.*
-            target/publish/release/SHA256SUMS-${{ matrix.part }}
+            target/publish/release/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
