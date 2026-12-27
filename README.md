@@ -64,6 +64,12 @@ The first build takes a good while. The script copies the programs to `%LOCALAPP
 Ten of the programs, and the server for agents, also build and run on Linux, with `cargo build --release -p apps --no-default-features`. They were only tried on X11 by
 automated tests: [docs/systems.md](docs/systems.md).
 
+## Reelioz
+
+[reelioz/](reelioz) is a program beside the suite: films, series, books and music in one library, which it follows, searches for and keeps in order.
+It is a modified version of [Reelix](https://github.com/demonzoned/Reelix) with our look, and has a license of its own, GPL-3.0-or-later. It comes with
+no installer yet: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) says how to build it. The App Center opens it where it is installed.
+
 ## Not done yet
 
 - Programs signed with a certificate that Windows knows
@@ -84,6 +90,8 @@ automated tests: [docs/systems.md](docs/systems.md).
 
 Lioz is under the [MIT license](LICENSE). It began as a fork of [rustyfiles](https://github.com/gelenmedya/rustyfiles) by Özer Güzel, also MIT:
 the file manager and much of what talks to Windows come from there. Lioz is a separate project, and problems with it belong here.
+
+The folder `reelioz` is under the [GPL, version 3 or later](reelioz/LICENSE), and no program of the suite is linked with it.
 
 Some parts have their own licenses, such as the terminal's engine from [Rio](https://github.com/raphamorim/rio), code from Alacritty
 (Apache-2.0), the fonts (SIL OFL 1.1) and the [Lucide](https://lucide.dev) icons (ISC). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)

@@ -1,0 +1,21 @@
+# Lioz Kit, vendored from the lioz workspace (crates/kit). Keep in step with crates/rf-ui.
+[package]
+name = "kit"
+description = "Shared look and controls for the suite's apps, on GPUI"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+dirs = "6"
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+raw-window-handle.workspace = true
+rf-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

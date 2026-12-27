@@ -64,6 +64,12 @@ A primeira compilação demora bastante. O script copia os programas para `%LOCA
 Dez dos programas, e o servidor para agentes, também compilam e funcionam no Linux, com `cargo build --release -p apps --no-default-features`. Só foram experimentados no X11, por testes
 automáticos: [docs/systems.md](docs/systems.md).
 
+## Reelioz
+
+[reelioz/](reelioz) é um programa à parte da suíte: filmes, séries, livros e música numa só biblioteca, que ele acompanha, procura e mantém em ordem.
+É uma versão modificada do [Reelix](https://github.com/demonzoned/Reelix) com o nosso visual, e tem licença própria, GPL-3.0-or-later. Ainda não tem
+instalador: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) diz, em inglês, como compilar. A Central o abre onde ele está instalado.
+
 ## O que ainda falta
 
 - Programas assinados com um certificado que o Windows conheça
@@ -85,6 +91,8 @@ A lista completa está em [docs/shell-roadmap.md](docs/shell-roadmap.md).
 O Lioz está sob a [licença MIT](LICENSE). Ele começou como uma derivação do [rustyfiles](https://github.com/gelenmedya/rustyfiles), de Özer Güzel,
 também MIT: o gerenciador de arquivos e boa parte do que conversa com o Windows vêm de lá. O Lioz é um projeto separado, e os problemas dele devem ser
 relatados aqui.
+
+A pasta `reelioz` está sob a [GPL, versão 3 ou posterior](reelioz/LICENSE), e nenhum programa da suíte é ligado a ela.
 
 Algumas partes têm licença própria, como o motor do terminal, do [Rio](https://github.com/raphamorim/rio), código do Alacritty (Apache-2.0), as
 fontes (SIL OFL 1.1) e os ícones do [Lucide](https://lucide.dev) (ISC). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) cita cada uma; as bibliotecas em Rust estão no `Cargo.lock`.

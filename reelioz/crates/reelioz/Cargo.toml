@@ -1,0 +1,36 @@
+[package]
+name = "reelioz"
+description = "Reelioz: a library for films, series, books and music, built on Reelix and drawn with the Lioz Kit (GPUI, Direct3D 11)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "reelioz"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+gpui.workspace = true
+kit.workspace = true
+reelix-api-types.workspace = true
+reelix-db.workspace = true
+reelix-direct = { path = "../reelix-direct" }
+reelix-server = { path = "../reelix-server" }
+reqwest.workspace = true
+rf-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+sqlx.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

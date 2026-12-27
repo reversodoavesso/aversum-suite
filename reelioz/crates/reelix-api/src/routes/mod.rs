@@ -1,0 +1,24 @@
+pub mod arr;
+pub mod auth;
+pub mod auth_external;
+pub mod books;
+pub mod command;
+pub mod discover;
+pub mod integrations;
+pub mod library;
+pub mod maintenance;
+pub mod migrate;
+pub mod music;
+pub mod pipeline_activity;
+pub mod pipeline_search;
+pub mod profiles;
+pub mod providers;
+pub mod radio;
+pub mod requests;
+pub mod setup;
+pub mod system;
+pub mod torznab;
+pub mod users;
+pub mod ws;
+
+pub mod direct;

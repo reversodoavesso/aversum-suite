@@ -1,0 +1,44 @@
+//! Dá ao programa o ícone e o nome que o Windows mostra. O ícone é feito por `scripts/icons.ps1` da suíte Lioz.
+
+#[cfg(windows)]
+fn main() {
+    use std::{env, fs, path::PathBuf};
+
+    println!("cargo:rerun-if-changed=assets/reelioz.ico");
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    // Ao lado do roteiro, para nenhum caminho precisar de escape dentro dele.
+    fs::copy("assets/reelioz.ico", out.join("reelioz.ico")).expect("copia o ícone");
+    let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+    let numbers = version.split('.').chain(["0"]).collect::<Vec<_>>().join(",");
+    let script = out.join("reelioz.rc");
+    let rc = format!(
+        r#"1 ICON "reelioz.ico"
+1 VERSIONINFO
+FILEVERSION {numbers}
+PRODUCTVERSION {numbers}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041604B0"
+    BEGIN
+      VALUE "FileDescription", "Reelioz"
+      VALUE "ProductName", "Reelioz"
+      VALUE "FileVersion", "{version}"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0416, 0x04B0
+  END
+END
+"#
+    );
+    fs::write(&script, rc).expect("escreve o roteiro");
+    embed_resource::compile(&script, embed_resource::NONE).manifest_optional().expect("o ícone entra no programa");
+}
+
+#[cfg(not(windows))]
+fn main() {}

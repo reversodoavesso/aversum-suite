@@ -1,0 +1,13 @@
+# One JavaScript engine for the whole program. rustypipe asks for rquickjs 0.9, whose QuickJS-ng is too slow
+# for YouTube's current player, and two copies of the C engine cannot be linked together. The workspace
+# patches 0.9 with this crate, which hands out the current version. Remove it once rustypipe updates.
+[package]
+name = "rquickjs"
+description = "rquickjs 0.9 answered by the current rquickjs"
+version = "0.9.99"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+current = { package = "rquickjs", version = "0.15.0" }
