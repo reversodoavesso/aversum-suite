@@ -1,0 +1,101 @@
+//! @title@: say here in one line what it is for.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[macro_use]
+extern crate lang;
+
+use gpui::Subscription;
+use kit::{InputEvent, empty_state, text_input};
+use suite::prelude::*;
+
+// What it can do. Each action is in the table of commands below, or in `moves` when it only moves around the window.
+acts! {
+    Add { text: String },
+}
+
+/// The name of the file that keeps its things.
+const FILE: &str = "@id@";
+
+struct @Id@App {
+    field: Entity<InputState>,
+    /// The newest first.
+    lines: Vec<String>,
+    _typed: Subscription,
+}
+
+impl EventEmitter<Note> for @Id@App {}
+
+impl @Id@App {
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).value().to_string();
+        if !text.trim().is_empty() {
+            self.field.update(cx, |f, cx| f.set_value("", window, cx));
+            self.send(Act::Add { text }, window, cx);
+        }
+    }
+}
+
+impl Part for @Id@App {
+    type Act = Act;
+    const INFO: Info = Info::app("@id@", m!("@title@"), IconName::@Glyph@, Group::Apps, 480., 560.)
+        .commands(&[Command::change("add", "Adds a line").with(r#"{"text":"a line"}"#)])
+        .built();
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = text_field(t!("Escreva e tecle Enter"), window, cx);
+        field.update(cx, |f, cx| f.focus(window, cx));
+        let _typed = cx.subscribe_in(&field, window, |this: &mut Self, _, e: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = e {
+                this.add(window, cx);
+            }
+        });
+        // The disk is never read on the interface thread. A line added meanwhile brings the whole list.
+        job(cx, || suite::kept::<Vec<String>>(FILE), |this, kept, _| {
+            if this.lines.is_empty() {
+                this.lines = kept;
+            }
+        });
+        Self { field, lines: Vec::new(), _typed }
+    }
+
+    fn act(&mut self, act: Act, _: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        match act {
+            Act::Add { text } => {
+                let text = text.trim().to_owned();
+                if text.is_empty() {
+                    return Err(Refusal::Wrong("the line is empty".into()));
+                }
+                // As it is on the disk now: another window may have added to it.
+                job(cx, move || suite::change_kept(FILE, |all: &mut Vec<String>| all.insert(0, text)), |this, all, _| this.lines = all);
+            }
+        }
+        done()
+    }
+}
+
+impl Render for @Id@App {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let add = Button::new("add", t!("Adicionar")).on_click(cx.listener(|this, _, window, cx| this.add(window, cx)));
+        column()
+            .child(row().child(div().flex_1().child(text_input(&self.field, cx))).child(add))
+            .map(|d| if self.lines.is_empty() {
+                d.child(empty_state(IconName::@Glyph@, t!("Nada aqui"), "", cx))
+            } else {
+                d.child(kit::ScrollArea::new("lines", v_flex().children(self.lines.iter().enumerate().map(|(i, text)| ListRow::new(("line", i), text.clone())))))
+            })
+    }
+}
+
+fn main() {
+    suite::run::<@Id@App>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_declaration_fits_the_actions() {
+        (suite::Entry::of::<@Id@App>().check)().unwrap();
+    }
+}

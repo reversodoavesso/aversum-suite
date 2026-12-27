@@ -1,0 +1,6 @@
+# Where the suite's new versions come from. `crates/apps/src/updates.rs` reads it into every build.
+# address: the folder on the web that `scripts/release-suite.ps1` fills, beginning with https:// and ending with /
+# key: the public half that `setup key <file>` prints. With one, a list that is not signed with the other half is refused, wherever it is.
+# Empty: programs look nowhere by themselves, and take a list with no signature only from a folder on a drive of this PC.
+address |
+key |

@@ -1,0 +1,1084 @@
+//! Files from the web and torrents, in one list. A download goes on from where it stopped, also after the program was closed.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[macro_use]
+extern crate lang;
+
+mod link;
+mod stream;
+mod torrent;
+mod tree;
+mod view;
+
+use std::{collections::{BTreeMap, HashMap, VecDeque}, ffi::OsString, fs, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}}, time::Duration};
+
+use futures::{StreamExt, channel::mpsc};
+use gpui::PathPromptOptions;
+use kit::InputEvent;
+use serde::{Deserialize, Serialize};
+use suite::prelude::*;
+
+acts! {
+    List,
+    Add {
+        address: String,
+        /// Another folder than the usual one, for this download.
+        #[serde(default)]
+        into: Option<PathBuf>,
+    },
+    Open,
+    /// A folder or a file of the torrent that is asked about.
+    Mark { node: usize, on: bool },
+    Fold { node: usize, open: bool },
+    All { on: bool },
+    Take,
+    Drop,
+    Pause { id: String },
+    Resume { id: String },
+    Remove { id: String },
+    Erase { id: String },
+    Show { id: String },
+    Start { id: String },
+    Pick { id: String },
+    Watch { id: String },
+    Clear,
+    Prefs,
+    Folder,
+    Limit(usize),
+    /// Which of [`SHARES`].
+    Share(usize),
+    Notices { on: bool },
+    Stay { on: bool },
+}
+
+/// The file of the list.
+const KEPT: &str = "downloads";
+/// For tests: no peer is looked for, and this copy runs beside the user's.
+const ALONE: &str = "DOWNLOADS_ALONE";
+const TICK: Duration = Duration::from_secs(1);
+/// Megabytes a second. The first is no limit.
+const LIMITS: [u64; 6] = [0, 1, 2, 5, 10, 25];
+/// For how long a torrent that is ready is sent to others.
+const SHARES: [&str; 3] = [m!("Não enviar"), m!("Até enviar o mesmo tanto"), m!("Sempre")];
+/// A download that goes on is written down this often.
+const SAVE: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum State {
+    Checking,
+    Going,
+    #[default]
+    Paused,
+    /// Whole, and sent on to others.
+    Sharing,
+    Whole,
+    Failed(String),
+}
+
+/// Where the parts are that have come.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Shape {
+    /// From the start on.
+    #[default]
+    Plain,
+    Split(Vec<link::Stretch>),
+    /// Cells from 0 to 1.
+    Map(Vec<f32>),
+}
+
+/// One download, of either kind, as the list shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    /// What to play of a torrent with many files, once it is whole. Without it the folder opens.
+    pub main: Option<PathBuf>,
+    pub done: u64,
+    /// 0 when the server did not say.
+    pub total: u64,
+    pub down: u64,
+    pub up: u64,
+    pub sent: u64,
+    pub peers: usize,
+    pub state: State,
+    pub torrent: bool,
+    pub shape: Shape,
+    /// The film or the music that can be played already: its number in the torrent and its name.
+    pub watch: Option<(usize, String)>,
+    /// When it became whole, in milliseconds since 1970. 0 is not known.
+    pub ended: i64,
+    /// Whole, and not on the disk any more.
+    pub missing: bool,
+    /// The site it came from.
+    pub source: String,
+}
+
+impl Item {
+    fn over(&self) -> bool {
+        matches!(self.state, State::Whole | State::Sharing)
+    }
+
+    /// Among those that are ready: also a torrent that ended before, while its files are looked over at the start.
+    fn ready(&self) -> bool {
+        self.over() || (self.state == State::Checking && self.ended > 0)
+    }
+
+    /// What opening it opens.
+    fn opens(&self) -> &Path {
+        self.main.as_deref().unwrap_or(&self.path)
+    }
+
+    fn active(&self) -> bool {
+        matches!(self.state, State::Going | State::Checking | State::Sharing)
+    }
+
+    fn searching(&self) -> bool {
+        self.torrent && self.state == State::Going && self.peers == 0 && self.down == 0
+    }
+
+    fn about(&self) -> String {
+        let (done, total) = (size_text(self.done), size_text(self.total));
+        let of = if self.total > 0 { tf!("{done} de {total}") } else { done };
+        match &self.state {
+            State::Checking => t!("Conferindo o que já está no disco").into(),
+            State::Going if self.searching() => tf!("{of}, procurando quem tem este arquivo"),
+            State::Going => {
+                let left = (self.total > self.done && self.down > 0).then(|| time_text((self.total - self.done) / self.down));
+                let from = self.torrent.then(|| tn!(self.peers, "de 1 pessoa", "de {} pessoas", self.peers));
+                [Some(of), Some(format!("{}/s", size_text(self.down))), left, from].into_iter().flatten().collect::<Vec<_>>().join(", ")
+            }
+            State::Paused => tf!("Parado em {of}"),
+            State::Sharing => {
+                let whom = tn!(self.peers, "1 pessoa", "{} pessoas", self.peers);
+                let share = if self.total > 0 { self.sent * 100 / self.total } else { 0 };
+                tf!("{total}, enviando a {whom}, {}/s, {} enviados ({share}%)", size_text(self.up), size_text(self.sent))
+            }
+            State::Whole => {
+                let from = (!self.source.is_empty()).then(|| tf!("vem de {}", self.source));
+                let when = (self.ended > 0).then(|| when_text(self.ended));
+                [self.missing.then(|| t!("Apagado do disco").to_owned()), Some(total), from, when].into_iter().flatten().collect::<Vec<_>>().join(", ")
+            }
+            State::Failed(why) => why.clone(),
+        }
+    }
+}
+
+/// How long is left, in words that do not jump about.
+fn time_text(seconds: u64) -> String {
+    match seconds {
+        0..60 => t!("menos de 1 min").into(),
+        60..3600 => tf!("cerca de {} min", seconds.div_ceil(60)),
+        3600..86400 => tf!("cerca de {} h", seconds.div_ceil(3600)),
+        _ => t!("mais de um dia").into(),
+    }
+}
+
+fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+/// "hoje às 9h05".
+fn when_text(ms: i64) -> String {
+    let Ok(at) = jiff::Timestamp::from_millisecond(ms) else { return String::new() };
+    let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let day = kit::Date { year: i32::from(at.year()), month: at.month() as u8, day: at.day() as u8 };
+    format!("{}, {}", apps::words::day_text(day, apps::plan::now().0), lang::dates::time(at.hour() as u8, at.minute() as u8))
+}
+
+/// What the engine does not remember of a torrent.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Torrent {
+    ended: i64,
+    /// Bytes sent before this start of the program.
+    sent: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    /// Empty is Windows' own folder of downloads.
+    folder: PathBuf,
+    /// Which of [`LIMITS`].
+    limit: usize,
+    /// Whether a torrent that ended is still sent to others.
+    share: bool,
+    /// Only until as much was sent as was taken.
+    even: bool,
+    /// No notices about torrents.
+    quiet: bool,
+    /// Closing the window ends the downloads too.
+    quit: bool,
+    links: Vec<link::Kept>,
+    torrents: BTreeMap<String, Torrent>,
+}
+
+impl Kept {
+    fn folder(&self) -> PathBuf {
+        if self.folder.as_os_str().is_empty() { dirs::download_dir().unwrap_or_else(apps::data_dir) } else { self.folder.clone() }
+    }
+
+    fn limit(&self) -> u64 {
+        LIMITS.get(self.limit).copied().unwrap_or(0) * 1024 * 1024
+    }
+
+    /// Which of [`SHARES`].
+    fn sharing(&self) -> usize {
+        match (self.share, self.even) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        }
+    }
+}
+
+/// Whether a torrent that is ready has been sent for long enough. `sharing` is one of [`SHARES`].
+fn sent_enough(sharing: usize, item: &Item) -> bool {
+    match sharing {
+        0 => true,
+        1 => item.sent >= item.total,
+        _ => false,
+    }
+}
+
+/// The folder of `folder` that is there already, whose disk the downloads will be on.
+fn nearest(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|f| f.is_dir())
+}
+
+/// Whether the system takes the window off the screen while the program goes on. Elsewhere it is only minimised, and stays the user's to close.
+const HIDES: bool = cfg!(windows);
+
+/// What closing the window does.
+#[derive(Debug, PartialEq)]
+enum Leaving {
+    Hide,
+    Minimize,
+    End,
+}
+
+/// `going`: something would stop. `asked`: closing minimised the window before.
+fn leaving(going: bool, hides: bool, asked: bool) -> Leaving {
+    match (going, hides, asked) {
+        (true, true, _) => Leaving::Hide,
+        (true, false, false) => Leaving::Minimize,
+        _ => Leaving::End,
+    }
+}
+
+/// The suite's player, when it is here.
+fn player() -> Option<PathBuf> {
+    apps::beside("player.exe", "Player.exe")
+}
+
+fn alone() -> bool {
+    std::env::var_os(ALONE).is_some()
+}
+
+/// What an address asks for.
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Link(String),
+    Torrent(String),
+}
+
+fn asked(text: &str) -> Option<Asked> {
+    let text = text.trim().trim_matches('"');
+    let is = |start: &str| text.get(..start.len()).is_some_and(|s| s.eq_ignore_ascii_case(start));
+    if is("magnet:?") {
+        Some(Asked::Torrent(format!("magnet:{}", &text[7..])))
+    } else if (is("https://") || is("http://")) && url::Url::parse(text).is_ok_and(|u| u.host().is_some()) {
+        Some(Asked::Link(text.into()))
+    } else if Path::new(text).extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent")) && Path::new(text).is_file() {
+        Some(Asked::Torrent(text.into()))
+    } else {
+        None
+    }
+}
+
+/// What a start of the program asks for: an address, and `--into=folder` before it.
+fn told(args: &[String]) -> Option<(String, Option<PathBuf>)> {
+    let into = args.iter().find_map(|a| a.strip_prefix("--into=")).filter(|f| !f.is_empty()).map(PathBuf::from);
+    args.iter().find(|a| !a.starts_with("--") && !a.trim().is_empty()).map(|a| (a.clone(), into))
+}
+
+struct Choice {
+    into: Option<PathBuf>,
+    found: torrent::Found,
+    tree: tree::Tree,
+}
+
+pub struct Downloads {
+    kept: Kept,
+    engine: Option<Arc<torrent::Engine>>,
+    /// Torrents asked for while the engine starts.
+    waiting: Vec<(String, Option<PathBuf>)>,
+    starting: bool,
+    /// How many magnet links are being read.
+    looking: usize,
+    choices: Vec<Choice>,
+    items: Vec<Item>,
+    runs: HashMap<u64, Arc<link::Run>>,
+    /// Bytes of each link one tick ago.
+    before: HashMap<u64, u64>,
+    failed: HashMap<u64, String>,
+    /// Torrents whose end was seen to.
+    seen: Vec<String>,
+    /// Bytes that are on the disk, of the links that stand still.
+    had: HashMap<u64, u64>,
+    limit: Arc<AtomicU64>,
+    /// One thread, so that an older list never lands after a newer one.
+    writer: Option<(std::sync::mpsc::Sender<Kept>, std::thread::JoinHandle<()>)>,
+    asking: bool,
+    field: Entity<InputState>,
+    /// The speed of everything together, a tick each, while something comes.
+    speeds: VecDeque<u64>,
+    free: Option<u64>,
+    picked: Option<String>,
+    prefs: bool,
+    saved: std::time::Instant,
+    /// The window is closed and the downloads go on. Never where the system does not hide it: see [`HIDES`].
+    hidden: bool,
+    /// Closing minimised the window, and the next time it ends the program.
+    minimized: bool,
+    /// Whether there is a program to watch with.
+    player: bool,
+    front: bool,
+    /// Presses on our notices.
+    words: mpsc::UnboundedSender<String>,
+    /// Those that play something that comes from here.
+    players: Vec<std::process::Child>,
+}
+
+impl EventEmitter<Note> for Downloads {}
+
+fn engine_folder() -> PathBuf {
+    apps::data_dir().join("torrents")
+}
+
+fn writer() -> (std::sync::mpsc::Sender<Kept>, std::thread::JoinHandle<()>) {
+    let (to, asked) = std::sync::mpsc::channel::<Kept>();
+    let thread = std::thread::spawn(move || while let Ok(mut kept) = asked.recv() {
+        while let Ok(newer) = asked.try_recv() {
+            kept = newer;
+        }
+        suite::keep(KEPT, &kept);
+    });
+    (to, thread)
+}
+
+fn link_id(id: &str) -> Option<u64> {
+    id.strip_prefix('l')?.parse().ok()
+}
+
+impl Downloads {
+    fn keep(&self) {
+        if let Some((to, _)) = &self.writer {
+            let _ = to.send(self.kept.clone());
+        }
+    }
+
+    fn start_engine(&mut self, cx: &mut Context<Self>) {
+        if self.starting || self.engine.is_some() {
+            return;
+        }
+        self.starting = true;
+        let (folder, limit) = (self.kept.folder(), self.kept.limit());
+        job(cx, move || torrent::Engine::start(engine_folder(), folder, limit, alone()), |this, made, cx| {
+            this.starting = false;
+            match made {
+                Ok(engine) => {
+                    let engine = Arc::new(engine);
+                    // What had ended before this start needs no notice, also when its files are still looked over.
+                    let ended = this.kept.torrents.iter().filter(|(_, t)| t.ended > 0).map(|(id, _)| id.clone());
+                    this.seen = engine.items().into_iter().filter(Item::over).map(|i| i.id).chain(ended).collect();
+                    this.engine = Some(engine);
+                    for (from, into) in std::mem::take(&mut this.waiting) {
+                        this.look(from, into, cx);
+                    }
+                    this.tick(cx);
+                }
+                Err(e) => {
+                    this.waiting.clear();
+                    cx.emit(Note::Refused(Refusal::Failed(tf!("Os torrents não funcionam agora: {e}"))));
+                }
+            }
+        });
+    }
+
+    fn look(&mut self, from: String, into: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else {
+            self.waiting.push((from, into));
+            return self.start_engine(cx);
+        };
+        self.looking += 1;
+        job(cx, move || engine.look(&from), |this, read, cx| {
+            this.looking -= 1;
+            match read {
+                Ok(found) => {
+                    this.prefs = false;
+                    this.choices.push(Choice { tree: tree::Tree::new(&found.files), found, into });
+                }
+                Err(why) => cx.emit(Note::Refused(Refusal::Failed(why))),
+            }
+        });
+    }
+
+    fn add(&mut self, address: &str, into: Option<PathBuf>, cx: &mut Context<Self>) -> Outcome {
+        if into.as_ref().is_some_and(|f| !f.is_absolute() || !f.is_dir()) {
+            return failed(t!("A pasta escolhida para este download não existe."));
+        }
+        match asked(address) {
+            Some(Asked::Torrent(from)) => self.look(from, into, cx),
+            Some(Asked::Link(url)) => {
+                let id = self.kept.links.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+                self.kept.links.push(link::Kept { id, url, folder: into.unwrap_or_default(), ..Default::default() });
+                self.run(id);
+                self.keep();
+                self.tick(cx);
+            }
+            None => return failed(t!("Cole um endereço https, um link magnet ou o caminho de um arquivo .torrent.")),
+        }
+        done()
+    }
+
+    fn run(&mut self, id: u64) {
+        if let Some(l) = self.kept.links.iter().find(|l| l.id == id) {
+            self.failed.remove(&id);
+            let folder = if l.folder.as_os_str().is_empty() { self.kept.folder() } else { l.folder.clone() };
+            self.runs.insert(id, link::start(l.clone(), folder, self.limit.clone()));
+        }
+    }
+
+    /// Take in what the threads of the links did since the last time.
+    fn gather_links(&mut self, cx: &mut Context<Self>) -> Vec<Item> {
+        let mut changed = false;
+        let mut whole = Vec::new();
+        for (id, run) in self.runs.clone() {
+            let Some((now, end)) = run.now.lock().ok().map(|n| n.clone()) else { continue };
+            if let Some(mine) = self.kept.links.iter_mut().find(|l| l.id == id && **l != now) {
+                // How far it is changes all the time, and is written down now and then.
+                changed |= mine.path != now.path || mine.total != now.total || mine.parts.is_empty() != now.parts.is_empty();
+                *mine = now.clone();
+            }
+            if let Some(end) = end {
+                self.runs.remove(&id);
+                self.before.remove(&id);
+                self.had.insert(id, run.done.load(Relaxed));
+                match end {
+                    Err(why) => {
+                        self.failed.insert(id, why);
+                    }
+                    Ok(()) if now.whole => {
+                        if let Some(mine) = self.kept.links.iter_mut().find(|l| l.id == id) {
+                            mine.ended = now_ms();
+                        }
+                        whole.push((format!("l{id}"), now.name()));
+                    }
+                    Ok(()) => {}
+                }
+                changed = true;
+            }
+        }
+        for (id, name) in whole {
+            self.tell_ready(&id, &name, false, cx);
+        }
+        if changed || (!self.runs.is_empty() && self.saved.elapsed() >= SAVE) {
+            self.saved = std::time::Instant::now();
+            self.keep();
+        }
+        self.kept.links.iter().map(|l| {
+            let run = self.runs.get(&l.id);
+            let done = match run {
+                Some(run) => run.done.load(Relaxed),
+                None if l.whole => l.total,
+                None => self.had.get(&l.id).copied().unwrap_or(0),
+            };
+            let down = if run.is_some() { done.saturating_sub(self.before.insert(l.id, done).unwrap_or(done)) } else { 0 };
+            let state = match (run, self.failed.get(&l.id)) {
+                (Some(_), _) => State::Going,
+                _ if l.whole => State::Whole,
+                (_, Some(why)) => State::Failed(why.clone()),
+                _ => State::Paused,
+            };
+            Item {
+                id: format!("l{}", l.id), name: l.name(), path: l.path.clone(), done, total: l.total, down, state, shape: Shape::Split(l.parts.clone()), ended: l.ended,
+                source: url::Url::parse(&l.url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_owned())).unwrap_or_default(),
+                ..Item::default()
+            }
+        }).collect()
+    }
+
+    /// Say that something is ready: in the window when the user is there, and otherwise as a notice of Windows.
+    fn tell_ready(&self, id: &str, name: &str, torrent: bool, cx: &mut Context<Self>) {
+        if self.front && !(torrent && !self.kept.quiet) {
+            return cx.emit(Note::Done(tf!("{name} está pronto").into()));
+        }
+        if !(torrent && self.kept.quiet) {
+            self.notice(id, name, t!("Pronto"), (t!("Mostrar na pasta"), format!("show {id}")), cx);
+        }
+    }
+
+    /// A notice of Windows. A later one about the same download takes its place.
+    fn notice(&self, id: &str, title: &str, line: &str, (label, argument): (&str, String), cx: &mut Context<Self>) {
+        if alone() {
+            return;
+        }
+        let (id, title, line, words) = (id.to_owned(), title.to_owned(), line.to_owned(), self.words.clone());
+        let button = system::toast_post::Button { label: label.into(), argument: argument.clone() };
+        cx.background_executor().spawn(async move {
+            let toast = system::toast_post::Toast { tag: &id, title: &title, lines: &[&line], launch: &argument, buttons: &[button], stays: false };
+            let told = system::toast_post::show(&apps::downloads_app_id(), &toast, move |pressed| {
+                let _ = words.unbounded_send(pressed);
+            });
+            if let Err(e) = told {
+                eprintln!("the notice about {title} was not shown: {e}");
+            }
+        }).detach();
+    }
+
+    /// The window is back, also when it was closed while the downloads went on.
+    fn come_back(&mut self, window: &mut Window) {
+        (self.hidden, self.minimized) = (false, false);
+        system::window::bring_to_front(kit::hwnd(window));
+        window.activate_window();
+    }
+
+    /// Ends the program when nobody sees it and nothing is left to do.
+    fn rest(&mut self, window: &mut Window) {
+        // A film that is ready still comes from here to the player that has it open.
+        self.players.retain_mut(|p| p.try_wait().is_ok_and(|ended| ended.is_none()));
+        let busy = !self.runs.is_empty() || !self.players.is_empty() || self.starting || self.asking || self.looking > 0 || !self.choices.is_empty() || self.items.iter().any(Item::active);
+        self.minimized &= busy;
+        if self.hidden && !busy {
+            self.end();
+            suite::close::<Self>(window);
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.asking {
+            return;
+        }
+        let mut items = self.gather_links(cx);
+        self.asking = true;
+        let (engine, sharing, seen, kept, folder) = (self.engine.clone(), self.kept.sharing(), self.seen.clone(), self.kept.torrents.clone(), self.kept.folder());
+        let work = cx.background_executor().spawn(async move {
+            let mut ended = Vec::new();
+            if let Some(engine) = engine {
+                let mut torrents = engine.items();
+                for i in &mut torrents {
+                    if let Some(k) = kept.get(&i.id) {
+                        (i.ended, i.sent) = (k.ended, i.sent + k.sent);
+                    }
+                    if i.over() && !seen.contains(&i.id) {
+                        for file in engine.files(&i.id).iter().filter(|f| f.is_file()) {
+                            if let Err(e) = system::fileinfo::mark_downloaded(file, &format!("torrent:{}", i.name)) {
+                                eprintln!("{} was not marked: {e}", file.display());
+                            }
+                        }
+                        i.ended = now_ms();
+                        ended.push((i.id.clone(), i.name.clone(), i.ended));
+                    }
+                    if i.state == State::Sharing && sent_enough(sharing, i) && let Err(e) = engine.pause(&i.id, true) {
+                        eprintln!("{} is still shared: {e}", i.name);
+                    }
+                }
+                items.extend(torrents);
+            }
+            for i in items.iter_mut().filter(|i| i.ready()) {
+                i.missing = !i.path.exists();
+                i.main.take_if(|m| !m.exists());
+            }
+            let root = if cfg!(windows) { folder.components().next().map(|c| PathBuf::from(c.as_os_str())) } else { nearest(&folder).map(Path::to_owned) };
+            (items, ended, root.and_then(|r| system::volume::volume_info(&r).ok()).map(|v| v.free), player().is_some())
+        });
+        cx.spawn(async move |this, cx| {
+            let (items, ended, free, player) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.asking = false;
+                for (id, name, at) in ended {
+                    this.seen.push(id.clone());
+                    this.kept.torrents.entry(id.clone()).or_default().ended = at;
+                    this.keep();
+                    this.tell_ready(&id, &name, true, cx);
+                }
+                let down: u64 = items.iter().filter(|i| !i.over()).map(|i| i.down).sum();
+                if items.iter().any(|i| i.state == State::Going) {
+                    this.speeds.push_back(down);
+                } else {
+                    this.speeds.clear();
+                }
+                while this.speeds.len() > view::HISTORY {
+                    this.speeds.pop_front();
+                }
+                // What was taken off the list while this was on its way stays off.
+                let there: Vec<Item> = items.into_iter().filter(|i| link_id(&i.id).is_none_or(|l| this.kept.links.iter().any(|k| k.id == l))).collect();
+                if this.items != there || this.free != free || this.player != player || !this.speeds.is_empty() {
+                    (this.items, this.free, this.player) = (there, free, player);
+                    cx.notify();
+                }
+            });
+        }).detach();
+    }
+
+    /// Something to do with a torrent, away from the interface.
+    fn torrent(&self, cx: &mut Context<Self>, work: impl FnOnce(&torrent::Engine) -> Result<(), String> + Send + 'static) {
+        let Some(engine) = self.engine.clone() else { return };
+        job(cx, move || work(&engine), |this, done, cx| {
+            if let Err(why) = done {
+                cx.emit(Note::Refused(Refusal::Failed(why)));
+            }
+            this.tick(cx);
+        });
+    }
+
+    fn remove(&mut self, id: &str, files: bool, cx: &mut Context<Self>) -> Outcome {
+        let known = self.items.iter().find(|i| i.id == id);
+        // One that ended stays whole while its files are looked over.
+        let whole = known.is_some_and(Item::over) || self.kept.torrents.get(id).is_some_and(|t| t.ended > 0);
+        let part = known.is_some() && !whole;
+        let item = known.cloned().unwrap_or_default();
+        // What is whole goes to the bin. The rest is of no use to anybody.
+        let bin = (files && whole && !item.missing && !item.path.as_os_str().is_empty()).then(|| item.path.clone());
+        let Some(link) = link_id(id) else {
+            let id = id.to_owned();
+            self.seen.retain(|s| *s != id);
+            self.kept.torrents.remove(&id);
+            self.keep();
+            self.torrent(cx, move |e| {
+                e.remove(&id, part)?;
+                bin.map_or(Ok(()), |path| to_bin(path))
+            });
+            return done();
+        };
+        if let Some(path) = bin {
+            job(cx, move || to_bin(path), move |this, gone, cx| match gone {
+                Ok(()) => {
+                    this.kept.links.retain(|l| l.id != link);
+                    this.keep();
+                    this.tick(cx);
+                }
+                Err(why) => cx.emit(Note::Refused(Refusal::Failed(why))),
+            });
+            return done();
+        }
+        let run = self.runs.remove(&link);
+        if let Some(run) = &run {
+            run.stop.store(true, Relaxed);
+        }
+        self.before.remove(&link);
+        self.failed.remove(&link);
+        let Some(at) = self.kept.links.iter().position(|l| l.id == link) else { return done() };
+        let gone = self.kept.links.remove(at);
+        self.keep();
+        // What is not whole is of no use to anybody without its place in this list.
+        if !gone.whole {
+            cx.background_executor().spawn(async move {
+                let mut path = gone.path;
+                if let Some(run) = run {
+                    // Until the thread lets go of the file.
+                    for _ in 0..600 {
+                        if run.now.lock().is_ok_and(|n| n.1.is_some()) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    path = run.now.lock().map(|n| n.0.path.clone()).unwrap_or(path);
+                }
+                if !path.as_os_str().is_empty() && let Err(e) = fs::remove_file(&path) && e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("{} was not deleted: {e}", path.display());
+                }
+            }).detach();
+        }
+        self.tick(cx);
+        done()
+    }
+
+    fn take(&mut self, cx: &mut Context<Self>) -> Outcome {
+        if self.choices.is_empty() {
+            return done();
+        }
+        let chosen = self.choices[0].tree.chosen();
+        if chosen.is_empty() {
+            return failed(t!("Escolha pelo menos um arquivo."));
+        }
+        let Choice { found, into, .. } = self.choices.remove(0);
+        let folder = into.unwrap_or_else(|| self.kept.folder());
+        let Some(engine) = self.engine.clone() else { return failed(t!("Os torrents não funcionam agora.")) };
+        let name = found.name.clone();
+        let main = chosen.iter().max_by_key(|i| found.files[**i].1).map(|i| PathBuf::from(&found.files[*i].0));
+        job(cx, move || engine.add(found, chosen, &folder).map(|id| (id, player().is_some())), move |this, begun, cx| {
+            match begun {
+                Ok((id, player)) => if !this.kept.quiet {
+                    let film = player && main.is_some_and(|m| rf_player::can_open(&m));
+                    let button = if film { (t!("Assistir"), format!("watch {id}")) } else { (t!("Ver os downloads"), "open".to_owned()) };
+                    this.notice(&id, &name, t!("Baixando o torrent"), button, cx);
+                },
+                Err(why) => cx.emit(Note::Refused(Refusal::Failed(why))),
+            }
+            this.tick(cx);
+        });
+        done()
+    }
+
+    /// Plays a torrent that is still coming, in the suite's player.
+    fn watch(&self, id: String, cx: &mut Context<Self>) -> Outcome {
+        let item = self.items.iter().find(|i| i.id == id);
+        // It may have ended since the notice that offers it.
+        if let Some(i) = item.filter(|i| i.ready()) {
+            cx.open_with_system(i.opens());
+            return done();
+        }
+        let Some((file, name)) = item.and_then(|i| i.watch.clone()) else { return failed(t!("Este torrent não tem um vídeo ou uma música que possa tocar agora.")) };
+        let Some(engine) = self.engine.clone() else { return failed(t!("Os torrents não funcionam agora.")) };
+        job(cx, move || {
+            let address = engine.watch(&id, file, &name)?;
+            let player = player().ok_or(t!("O player não está instalado."))?;
+            std::process::Command::new(player).arg(address).spawn().map_err(|e| tf!("O player não abriu: {e}"))
+        }, |this, begun: Result<_, String>, cx| match begun {
+            Ok(player) => this.players.push(player),
+            Err(why) => cx.emit(Note::Refused(Refusal::Failed(why))),
+        });
+        done()
+    }
+
+    /// Stops the threads and lets the engine write what it has.
+    fn end(&mut self) {
+        self.runs.values().for_each(|r| r.stop.store(true, Relaxed));
+        for (id, run) in &self.runs {
+            if let (Ok(now), Some(l)) = (run.now.lock(), self.kept.links.iter_mut().find(|l| l.id == *id)) {
+                *l = now.0.clone();
+            }
+        }
+        for i in self.items.iter().filter(|i| i.torrent) {
+            self.kept.torrents.entry(i.id.clone()).or_default().sent = i.sent;
+        }
+        self.keep();
+        if let Some((to, thread)) = self.writer.take() {
+            drop(to);
+            let _ = thread.join();
+        }
+        if let Some(engine) = self.engine.take().and_then(Arc::into_inner) {
+            engine.stop();
+        }
+    }
+}
+
+fn to_bin(path: PathBuf) -> Result<(), String> {
+    system::fileops::shell_delete_quiet(&[path], true).map(drop).map_err(|e| tf!("O arquivo não foi para a Lixeira: {e:#}"))
+}
+
+impl Part for Downloads {
+    type Act = Act;
+    const INFO: Info = Info::app("downloads", m!("Downloads"), IconName::Download, Group::Apps, 720., 680.)
+        .step("4.20", "librqbit, ureq")
+        .moves(&["open", "mark", "fold", "all", "take", "drop", "show", "start", "pick", "watch", "folder", "prefs", "notices", "stay"])
+        .commands(&[
+            Command::read("list", "Lists the downloads, with how far each one is"),
+            Command::reaches("add", "Downloads an address, or reads a magnet link or a .torrent file so that the user chooses its files", m!("O endereço será acessado e o arquivo dele baixado.")).with(r#"{"address":"https://example.com/file.zip"}"#),
+            Command::change("pause", "Stops a download for now").with(r#"{"id":"l1"}"#),
+            Command::change("resume", "Goes on with a download").with(r#"{"id":"l1"}"#),
+            Command::change("remove", "Takes a download off the list and keeps the files that are whole. One that is not whole is cancelled").with(r#"{"id":"l1"}"#),
+            Command::destructive("erase", "Takes a download off the list and its files to the recycle bin", m!("Os arquivos deste download vão para a Lixeira.")).with(r#"{"id":"l1"}"#),
+            Command::change("clear", "Takes what is ready off the list and keeps the files"),
+            Command::change("limit", "Limits the speed: 0 none, then 1, 2, 5, 10 and 25 MB/s").with("0"),
+            Command::reaches("share", "For how long torrents that ended are sent to others: 0 not at all, 1 until as much was sent as was taken, 2 always", m!("Os torrents baixados podem ser enviados a outras pessoas.")).with("0"),
+        ])
+        .built();
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let kept: Kept = suite::kept(KEPT);
+        let field = text_field(t!("Endereço, link magnet ou arquivo .torrent"), window, cx);
+        cx.subscribe_in(&field, window, |this, _, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { .. } => this.from_field(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }).detach();
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(TICK).await;
+            let gone = this.update_in(cx, |this, window, cx| {
+                this.front = window.is_window_active() && !this.hidden;
+                this.rest(window);
+                this.tick(cx);
+            });
+            if gone.is_err() {
+                return;
+            }
+        }).detach();
+        let (words, mut heard) = mpsc::unbounded::<String>();
+        cx.spawn_in(window, async move |this, cx| while let Some(pressed) = heard.next().await {
+            let told = this.update_in(cx, |this, window, cx| match pressed.split_once(' ') {
+                Some(("show", id)) => this.settle(Act::Show { id: id.into() }, window, cx),
+                Some(("watch", id)) => this.settle(Act::Watch { id: id.into() }, window, cx),
+                _ => this.come_back(window),
+            });
+            if told.is_err() {
+                return;
+            }
+        }).detach();
+        let mut this = Self {
+            limit: Arc::new(AtomicU64::new(kept.limit())), kept, engine: None, waiting: Vec::new(), starting: false, looking: 0, choices: Vec::new(), items: Vec::new(),
+            runs: HashMap::new(), before: HashMap::new(), failed: HashMap::new(), had: HashMap::new(), seen: Vec::new(), writer: Some(writer()), asking: false, field,
+            speeds: VecDeque::new(), free: None, picked: None, prefs: false, saved: std::time::Instant::now(), hidden: false, minimized: false, player: false, front: true, words, players: Vec::new(),
+        };
+        let halves: Vec<_> = this.kept.links.iter().filter(|l| !l.whole).cloned().collect();
+        job(cx, move || halves.into_iter().map(|l| (l.id, l.had())).collect::<HashMap<_, _>>(), |this, had, cx| {
+            this.had = had.into_iter().chain(this.had.drain()).collect();
+            this.tick(cx);
+        });
+        // The engine and the network are left alone until there is a torrent.
+        if fs::read_dir(engine_folder()).is_ok_and(|mut d| d.next().is_some()) {
+            this.start_engine(cx);
+        }
+        this.tick(cx);
+        this
+    }
+
+    fn share(args: &[OsString]) -> Option<String> {
+        let whole = |a: &OsString| {
+            let file = std::path::absolute(a).ok().filter(|p| p.is_file());
+            file.map_or_else(|| a.to_string_lossy().into_owned(), |p| p.to_string_lossy().into_owned()).replace(['\r', '\n'], " ")
+        };
+        (!alone()).then(|| args.iter().map(whole).collect::<Vec<_>>().join("\n"))
+    }
+
+    fn again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        (self.hidden, self.minimized) = (false, false);
+        if let Some((address, into)) = told(&message.lines().map(str::to_owned).collect::<Vec<_>>()) {
+            self.settle(Act::Add { address, into }, window, cx);
+        }
+    }
+
+    fn begin(&mut self, args: Vec<OsString>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((address, into)) = told(&args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>()) {
+            self.settle(Act::Add { address, into }, window, cx);
+        }
+    }
+
+    fn target(&mut self, act: &Act, _: &mut Context<Self>) -> Result<Vec<String>, Refusal> {
+        match act {
+            Act::Erase { id } => self.items.iter().find(|i| i.id == *id).map(|i| vec![i.name.clone()]).ok_or_else(|| Refusal::Unknown(id.clone())),
+            Act::Share(which) => SHARES.get(*which).map(|s| vec![lang::say(s).to_owned()]).ok_or_else(|| Refusal::Unknown(which.to_string())),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn act(&mut self, act: Act, _: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        match act {
+            Act::List => return Ok(self.items.iter().map(|i| serde_json::json!({ "id": i.id, "name": i.name, "path": i.path, "done": i.done, "total": i.total, "state": i.about() })).collect()),
+            Act::Add { address, into } => return self.add(&address, into, cx),
+            Act::Open => {
+                let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t!("Abrir").into()) });
+                cx.spawn(async move |this, cx| if let Ok(Ok(Some(paths))) = asked.await {
+                    let _ = this.update(cx, |this, cx| this.drop_in(&paths, cx));
+                }).detach();
+            }
+            Act::Mark { node, on } => if let Some(c) = self.choices.first_mut() {
+                c.tree.set(node, on);
+            },
+            Act::Fold { node, open } => if let Some(c) = self.choices.first_mut() {
+                c.tree.fold(node, open);
+            },
+            Act::All { on } => if let Some(c) = self.choices.first_mut() {
+                c.tree.set_all(on);
+            },
+            Act::Take => return self.take(cx),
+            Act::Drop => if !self.choices.is_empty() {
+                self.choices.remove(0);
+            },
+            Act::Pause { id } => match link_id(&id) {
+                Some(l) => if let Some(run) = self.runs.get(&l) {
+                    run.stop.store(true, Relaxed);
+                },
+                None => self.torrent(cx, move |e| e.pause(&id, true)),
+            },
+            Act::Resume { id } => match link_id(&id) {
+                // The old thread still holds the file: two of them would mix it up.
+                Some(l) if self.runs.contains_key(&l) => return failed(t!("O download ainda está parando. Tente em um instante.")),
+                Some(l) => {
+                    self.run(l);
+                    self.tick(cx);
+                }
+                None => self.torrent(cx, move |e| e.pause(&id, false)),
+            },
+            Act::Remove { id } => return self.remove(&id, false, cx),
+            Act::Erase { id } => return self.remove(&id, true, cx),
+            Act::Show { id } => if let Some(i) = self.items.iter().find(|i| i.id == id) {
+                let path = i.path.clone();
+                cx.background_executor().spawn(async move { apps::reveal(&path) }).detach();
+            },
+            Act::Start { id } => if let Some(i) = self.items.iter().find(|i| i.id == id && i.ready()) {
+                cx.open_with_system(i.opens());
+            },
+            Act::Pick { id } => self.picked = Some(id),
+            Act::Watch { id } => return self.watch(id, cx),
+            Act::Prefs => self.prefs = !self.prefs,
+            Act::Clear => for id in self.items.iter().filter(|i| i.ready()).map(|i| i.id.clone()).collect::<Vec<_>>() {
+                self.remove(&id, false, cx)?;
+            },
+            Act::Folder => {
+                let asked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(t!("Usar esta pasta").into()) });
+                cx.spawn(async move |this, cx| if let Ok(Ok(Some(mut paths))) = asked.await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.kept.folder = paths.pop().unwrap_or_default();
+                        this.keep();
+                        cx.notify();
+                    });
+                }).detach();
+            }
+            Act::Limit(which) => {
+                self.kept.limit = which.min(LIMITS.len() - 1);
+                let limit = self.kept.limit();
+                self.limit.store(limit, Relaxed);
+                if let Some(e) = &self.engine {
+                    e.limit(limit);
+                }
+                self.keep();
+            }
+            Act::Share(which) => {
+                (self.kept.share, self.kept.even) = (which > 0, which == 1);
+                self.keep();
+            }
+            Act::Notices { on } => {
+                self.kept.quiet = !on;
+                self.keep();
+            }
+            Act::Stay { on } => {
+                self.kept.quit = !on;
+                self.keep();
+            }
+        }
+        done()
+    }
+
+    /// With something still coming only the window goes, unless the user chose otherwise.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let going = !self.kept.quit && !alone() && (self.items.iter().any(Item::active) || !self.players.is_empty());
+        let line = match leaving(going, HIDES, self.minimized) {
+            Leaving::Hide => {
+                self.hidden = true;
+                system::window::hide(kit::hwnd(window));
+                t!("O Downloads fecha sozinho quando terminar.")
+            }
+            Leaving::Minimize => {
+                self.minimized = true;
+                window.minimize_window();
+                t!("Fechar a janela só a minimiza. Feche de novo para parar os downloads e sair.")
+            }
+            Leaving::End => {
+                self.end();
+                return true;
+            }
+        };
+        self.notice("behind", t!("Os downloads continuam"), line, (t!("Abrir"), "open".into()), cx);
+        false
+    }
+}
+
+impl Downloads {
+    fn from_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.field.read(cx).value().to_string();
+        match self.add(&address, None, cx) {
+            Ok(_) => self.field.update(cx, |f, cx| f.set_value("", window, cx)),
+            Err(why) => cx.emit(Note::Refused(why)),
+        }
+        cx.notify();
+    }
+
+    fn drop_in(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        for path in paths {
+            if let Err(why) = self.add(&path.to_string_lossy(), None, cx) {
+                cx.emit(Note::Refused(why));
+            }
+        }
+        cx.notify();
+    }
+
+}
+
+fn main() {
+    suite::run::<Downloads>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_declaration_fits_the_actions() {
+        (suite::Entry::of::<Downloads>().check)().unwrap();
+    }
+
+    #[test]
+    fn a_program_cannot_erase_files() {
+        assert!(!Downloads::INFO.command("erase").unwrap().allows(suite::Caller::Program));
+    }
+
+    #[test]
+    fn only_addresses_that_can_be_downloaded_are_taken() {
+        assert_eq!(asked(" https://a.example/x.zip "), Some(Asked::Link("https://a.example/x.zip".into())));
+        assert_eq!(asked("MAGNET:?xt=urn:btih:00"), Some(Asked::Torrent("magnet:?xt=urn:btih:00".into())));
+        for no in ["", "file:///c:/x", "javascript:1", "https://", "ftp://a/b", r"C:\nada.torrent", "é"] {
+            assert_eq!(asked(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_cannot_hide_closes_the_second_time() {
+        assert_eq!([false, true].map(|asked| leaving(true, false, asked)), [Leaving::Minimize, Leaving::End]);
+        assert_eq!([false, true].map(|asked| leaving(true, true, asked)), [Leaving::Hide, Leaving::Hide]);
+        assert_eq!([false, true].map(|hides| leaving(false, hides, false)), [Leaving::End, Leaving::End]);
+    }
+
+    #[test]
+    fn the_room_is_that_of_the_folder_that_is_there() {
+        let here = std::env::temp_dir();
+        assert_eq!(nearest(&here.join("not-here").join("nor-here")), Some(here.as_path()));
+        assert_eq!(nearest(&here), Some(here.as_path()));
+    }
+
+    #[test]
+    fn a_start_may_name_a_folder() {
+        let args = |a: &[&str]| told(&a.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(args(&["https://a.example/x"]), Some(("https://a.example/x".into(), None)));
+        assert_eq!(args(&[r"--into=C:\Meus arquivos", "magnet:?xt=1"]), Some(("magnet:?xt=1".into(), Some(r"C:\Meus arquivos".into()))));
+        assert_eq!(args(&[]), None);
+    }
+
+    #[test]
+    fn a_download_says_how_it_goes() {
+        let mut i = Item { id: "l1".into(), name: "a".into(), done: 1024 * 1024, total: 61 * 1024 * 1024, down: 1024 * 1024, state: State::Going, ..Item::default() };
+        assert!(i.about().ends_with("/s, cerca de 1 min"), "{}", i.about());
+        (i.torrent, i.peers) = (true, 1);
+        assert!(i.about().ends_with("de 1 pessoa"));
+        (i.peers, i.down) = (0, 0);
+        assert!(i.about().contains("procurando"));
+        assert_eq!(time_text(7200), "cerca de 2 h");
+        (i.state, i.missing, i.source) = (State::Whole, true, "a.example".into());
+        assert_eq!(i.about(), format!("Apagado do disco, {}, vem de a.example", size_text(i.total)));
+        assert!(when_text(now_ms()).starts_with("hoje, "));
+    }
+
+    #[test]
+    fn a_torrent_that_ended_is_ready_while_it_is_looked_over() {
+        let mut i = Item { torrent: true, state: State::Checking, ..Item::default() };
+        assert!(!i.ready());
+        i.ended = 1;
+        assert!(i.ready());
+        // Its files are gone and it comes again.
+        i.state = State::Going;
+        assert!(!i.ready());
+    }
+
+    #[test]
+    fn a_torrent_is_sent_for_as_long_as_was_chosen() {
+        let mut i = Item { total: 100, sent: 99, ..Item::default() };
+        assert_eq!([0, 1, 2].map(|s| sent_enough(s, &i)), [true, false, false]);
+        i.sent = 100;
+        assert_eq!([0, 1, 2].map(|s| sent_enough(s, &i)), [true, true, false]);
+        // A list from before there was a choice between the last two.
+        assert_eq!(serde_json::from_str::<Kept>(r#"{"share":true}"#).unwrap().sharing(), 2);
+    }
+}

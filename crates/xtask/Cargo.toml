@@ -1,0 +1,10 @@
+[package]
+name = "xtask"
+description = "Work on the suite itself: whether this PC can build it, and whether what it is built from is safe"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+# The oldest Rust that builds the suite. `cargo xtask doctor` holds the PC to it.
+rust-version = "1.100"
+# No dependencies: it says whether they can be trusted, and must run before any of them does.

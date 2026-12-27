@@ -1,0 +1,97 @@
+//! Chooses which programs of the suite to have, which of them take the place of Windows' own, and which apps of Windows go.
+//!
+//! With no argument it opens its window: the programs with their versions where the suite is installed, the wizard where it is not.
+//! `setup updates` opens it at the versions and `setup uninstall` at the way out. `setup on` puts every installed program in its place and
+//! `setup off` gives all places back. For who makes the suite: `setup pack <build> <file>` writes one file with everything inside, `setup
+//! release <build> <folder>` a version that installed suites update from, and `setup key <file>` the key that signs it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[macro_use]
+extern crate lang;
+
+mod catalog;
+mod central;
+mod pack;
+mod place;
+mod registry;
+mod view;
+mod words;
+mod work;
+
+use std::{collections::BTreeSet, path::Path};
+
+use anyhow::{Context, Result, bail};
+
+/// A program with windows has no console: it writes to that of whoever started it.
+fn use_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: it fails when there is none, and nothing is written then.
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+fn order(args: &[String]) -> Result<()> {
+    let root = place::root();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["on"] => {
+            let all: BTreeSet<_> = catalog::items().map(|i| i.id).filter(|id| catalog::installed(&root, id).is_some()).collect();
+            anyhow::ensure!(!all.is_empty(), "nothing is installed in {}", root.display());
+            registry::apply(&root, &all)?;
+            work::lists(&root)?;
+        }
+        // The programs stay, and open from the Start menu.
+        ["off"] => registry::apply(&root, &BTreeSet::new())?,
+        // The names of the Start menu, after the language changed.
+        ["names"] => registry::start_menu(&root)?,
+        // The end of an update, which the new setup does after the old one brought it.
+        ["settle"] => work::settle()?,
+        ["pack", build, to] | ["pack", build, to, _] => {
+            let bytes = pack::write(Path::new(build), Path::new(to), &notes(args.get(3))?, secret()?.as_deref()).context("the setup was not written")?;
+            println!("{to}: {} MB", bytes >> 20);
+        }
+        ["release", build, to] | ["release", build, to, _] => {
+            let secret = secret()?;
+            let bytes = pack::release(Path::new(build), Path::new(to), &notes(args.get(3))?, secret.as_deref()).context("the version was not written")?;
+            println!("{to}: {} {}, {} MB, {}", apps::SUITE, apps::updates::VERSION, bytes >> 20, if secret.is_some() { "signed" } else { "not signed: only a folder of the user may offer it" });
+        }
+        ["key", to] => {
+            let (secret, public) = apps::updates::new_key().map_err(anyhow::Error::msg)?;
+            // Never over another one: what it signed could not be updated any more.
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(to).with_context(|| to.to_string())?;
+            std::io::Write::write_all(&mut file, secret.as_bytes())?;
+            println!("{to} holds the secret half: keep a copy away from this PC and out of the repository.\nFor crates/apps/release.txt: key | {public}");
+        }
+        _ => bail!("say `updates`, `on`, `off`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes]` or `key <file>`"),
+    }
+    println!("done");
+    Ok(())
+}
+
+/// The key that signs, in the file that `SUITE_SIGN_KEY` names.
+fn secret() -> Result<Option<String>> {
+    let file = std::env::var_os("SUITE_SIGN_KEY").filter(|f| !f.is_empty());
+    file.map(|f| std::fs::read_to_string(&f).with_context(|| format!("the key in {}", f.display()))).transpose()
+}
+
+/// What is new, from a file.
+fn notes(file: Option<&String>) -> Result<String> {
+    file.map_or(Ok(String::new()), |f| std::fs::read_to_string(f).with_context(|| f.clone()))
+}
+
+fn main() {
+    if let Some(dir) = place::sandbox().filter(|_| std::env::var_os("SUITE_DATA_DIR").is_none()) {
+        // SAFETY: no other thread runs yet.
+        unsafe { std::env::set_var("SUITE_DATA_DIR", dir.join("data")) };
+    }
+    words::speak();
+    suite::common::translate_borrowed();
+    kit::style::load();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || args == ["uninstall"] || args == ["updates"] {
+        return suite::run::<view::Setup>();
+    }
+    use_console();
+    if let Err(e) = order(&args) {
+        eprintln!("{e:#}");
+        std::process::exit(1);
+    }
+}

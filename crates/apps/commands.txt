@@ -1,0 +1,182 @@
+# The level of every action a program may ask of an app: read, change, reaches or destructive, as `docs/dev-kit.md` explains.
+# `private` needs the switch for contents too, and `closed` means that programs get nothing from the app.
+# A test holds each app to it. A change here is a change of what agents may do: it needs the user's approval.
+admin.devices read
+admin.enable-device reaches
+admin.disks read
+admin.events read, private
+admin.read-key read, private
+admin.find-in-key read, private
+admin.write-value destructive
+admin.undo-value reaches
+admin.tasks read
+admin.enable-task reaches
+admin.run-task reaches
+calculator.calculate read
+calculator.clear-history destructive
+camera.list read
+camera.take reaches
+camera.stop change
+clock.read read
+clock.alarm change
+clock.alarm-on change
+clock.alarm-remove change
+clock.timer change
+clock.timer-pause change
+clock.timer-stop change
+clock.watch-run change
+clock.watch-pause change
+clock.watch-lap change
+clock.watch-reset change
+clock.focus change
+clock.focus-end change
+downloads.list read
+downloads.add reaches
+downloads.pause change
+downloads.resume change
+downloads.remove change
+downloads.erase destructive
+downloads.clear change
+downloads.limit change
+downloads.share reaches
+draw.new change
+draw.open reaches
+draw.size change
+draw.write change
+draw.save change
+draw.copy change
+draw.undo change
+draw.redo change
+editor.open reaches
+editor.read read, private
+editor.save change
+editor.overwrite destructive
+editor.encoding change
+editor.endings change
+editor.replace change
+editor.close change
+editor.discard destructive
+fonts.list read
+fonts.open reaches
+fonts.install reaches
+fonts.remove destructive
+nearby.list read
+nearby.visible reaches
+nearby.rename change
+nearby.send destructive
+nearby.cancel change
+notes.list read, private
+notes.read read, private
+notes.show read
+notes.add change
+notes.write change
+notes.undo change
+notes.remove destructive
+pdf.open reaches
+pdf.page change
+pdf.find read, private
+pdf.read read, private
+pdf.copy change
+pdf.fill reaches
+pdf.print reaches
+planner.list read, private
+planner.add change
+planner.done change
+planner.remove destructive
+planner.follow reaches
+planner.unfollow destructive
+player.open reaches
+player.play change
+player.next change
+player.seek change
+player.volume change
+player.mute change
+player.repeat change
+player.subtitles reaches
+player.show-subtitles change
+player.read read
+recorder.start reaches
+recorder.stop change
+recorder.discard destructive
+recorder.list read
+recorder.cut change
+recorder.rename change
+recorder.delete destructive
+settings.open-in-windows read
+settings.try-mode change
+settings.keep-mode change
+settings.scale change
+settings.brightness change
+settings.output change
+settings.volume change
+settings.mute change
+settings.input change
+settings.input-volume change
+settings.input-mute reaches
+settings.app-volume change
+settings.bluetooth reaches
+settings.device-sound reaches
+settings.pointer-speed change
+settings.acceleration change
+settings.left-handed change
+settings.wheel-lines change
+settings.repeat-delay change
+settings.repeat-speed change
+settings.dark change
+settings.text change
+settings.picture change
+settings.fill change
+settings.power-mode change
+settings.screen-off change
+settings.sleep-after change
+settings.quiet change
+settings.app-notices reaches
+settings.animations change
+settings.tool read
+settings.programs read
+settings.uninstall destructive
+settings.look-for-updates read
+settings.update-program reaches
+settings.find-program read
+settings.install-program reaches
+settings.default-printer change
+settings.hold-print change
+settings.cancel-print destructive
+settings.copy-about read
+setup.* closed
+tasks.list read
+tasks.end destructive
+tasks.show-file read
+tasks.service reaches
+tasks.list-startup read
+tasks.enable reaches
+viewer.open reaches
+viewer.step change
+viewer.edit change
+viewer.turn change
+viewer.mirror change
+viewer.crop change
+viewer.light change
+viewer.contrast change
+viewer.colour change
+viewer.reset change
+viewer.save-copy change
+viewer.replace destructive
+terminal.read read, private
+terminal.propose reaches
+browser.tabs read, private
+browser.open reaches
+browser.read-page read, private
+dock.windows read, private
+dock.show change
+dock.step change
+dock.apps read
+dock.start reaches
+files.state read, private
+files.list read, private
+files.search read, private
+files.select change
+files.copy reaches
+files.move reaches
+files.rename reaches
+files.delete destructive

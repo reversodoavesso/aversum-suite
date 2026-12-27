@@ -1,0 +1,44 @@
+# New versions
+
+The setup is also the window of the programs, "Central de aplicativos": it opens, installs and removes them, and brings new versions. The
+wizard is what it shows on a PC without the suite, and for what takes the place of Windows.
+
+## What a version is
+
+The whole suite has one version, the one of `crates/apps/Cargo.toml`. A version is a folder with `list.json` (version, what is new, and
+size and SHA-256 of each program), `list.sig` (its Ed25519 signature) and one `.zst` file for each program. Any place that serves files by
+name can hold it: a folder of the PC, a web server, the files of a GitHub release.
+
+## How it is brought in
+
+| Step | What holds |
+|---|---|
+| Look | The window asks when it opens. The dock asks once a day and only shows a notice, which can be turned off. Nothing is installed by itself |
+| Check | `list.sig` has to be of the key in `crates/apps/release.txt`, wherever the list is. An installer carries the same signature. A build with no key takes a list only from a folder inside the user's own, which other accounts do not write to |
+| Compare | By the numbers of the version, never back to an older one. Only programs that are installed and differ are brought |
+| Bring | Everything comes to `incoming` first and is held to its SHA-256. Until then the user can stop and nothing has changed |
+| Change | The files change places together, `setup.exe` last. If one cannot, the others go back. A PC that goes off in between is put right by the next work |
+| End | The new `setup.exe settle` writes its languages, shortcuts and kinds of file. Until it did, a file `unsettled` stays, and the window ends the work when it opens again |
+
+A program that runs goes on with its old file until it closes; the window tells which. Only one window works at a time.
+
+An installer that opens on a PC with the suite is a version too: it offers itself. In "Atualizações" the user can point to another folder
+or to an installer.
+
+## Making one
+
+```
+cargo build --release -p rf-app -p rf-elevate -p rf-shellguard -p apps
+scripts/release-suite.ps1 -Notes notes.txt -Key D:\keys\suite.txt
+```
+
+It writes `dist/release`, with `Setup.exe` for new PCs, and publishes nothing.
+
+`setup.exe key D:\keys\suite.txt` makes the key, once. The secret half stays out of the repository, with a copy somewhere safe: suites that
+trust it take nothing signed by another. The public half and the address go into `crates/apps/release.txt`. Both are still empty: where the
+versions are published is the user's choice.
+
+## Trying it
+
+`SETUP_SANDBOX` set to an empty folder keeps programs, Start menu and registry apart. A folder for `updates.json` in `SUITE_DATA_DIR`,
+`{"from": "C:\\Users\\name\\versions"}`, says where to look.

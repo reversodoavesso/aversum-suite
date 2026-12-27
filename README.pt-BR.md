@@ -1,0 +1,86 @@
+# Lioz
+
+[English](README.md)
+
+Uma suíte de aplicativos leves para Windows, com um visual só, escrita em Rust sobre GPUI. Ela tem os programas de que um PC precisa no dia a
+dia, e muitos podem tomar o lugar dos que vêm no Windows. "Lioz" é um nome provisório.
+
+![A Central de aplicativos, onde os programas são abertos, instalados, removidos e atualizados](docs/preview/app-center.png)
+
+> **Projeto no começo.** Ainda não há o que baixar: compile a partir daqui. Os programas não têm assinatura digital. O gerenciador de arquivos move e
+> apaga arquivos de verdade, e o Dock esconde a barra de tarefas do Windows quando você deixa. Experimente antes com algo que possa perder.
+
+## Os programas
+
+| | |
+|---|---|
+| **Arquivos** | Abas, dois painéis, prévias, compactados como pastas, renomear em massa, desfazer, Git, uso do disco e duplicados |
+| **Dock** | Aplicativos fixados e abertos, lançador, ajustes rápidos, avisos, troca de janelas, encaixe e organização opcional em mosaico |
+| **Ajustes** | As configurações do PC que mudam com frequência, os programas instalados e o visual da suíte |
+| **Tarefas** | O gerenciador de tarefas: o que está aberto e quanto consome, inicialização e serviços |
+| **Administração** | Dispositivos, discos, eventos, registro e tarefas agendadas |
+| **Terminal** | Abas e painéis para PowerShell, Prompt de Comando, Git Bash e WSL |
+| **Rumo** | Navegador sobre o WebView2 da Microsoft, com cofre do Bitwarden e favoritos sincronizados com criptografia |
+| **Editor de texto**, **Notas** | Texto puro em abas; notas guardadas como arquivos `.txt` |
+| **Calendário**, **Relógio**, **Calculadora** | Eventos escritos em palavras comuns e calendários da web; alarmes e timers; contas e conversões como texto |
+| **Imagens**, **Desenho**, **Leitor de PDF** | Ver e ajustar imagens, desenhar sobre elas, ler e pesquisar PDFs |
+| **Vídeo e música**, **Gravador de som**, **Câmera** | Tocar com legendas, gravar o microfone ou o PC, tirar fotos e filmar |
+| **Downloads** | Arquivos e torrents numa lista só; dá para assistir a um filme enquanto ele chega |
+| **Enviar por perto** | Arquivos para aparelhos da mesma rede, com criptografia e sem servidor |
+| **Fontes**, **Tela de bloqueio** | Ver e instalar fontes; um relógio sobre o seu papel de parede quando o PC está parado |
+| **Central de aplicativos** | Abre, instala e remove cada um deles, e atualiza todos juntos |
+
+O que eles têm em comum:
+
+- **Um visual só.** Tema, cor de destaque, material, cantos, fonte e tamanho do texto são escolhidos uma vez e mudam em todos os aplicativos abertos.
+- **86 línguas.** O português é o original. As outras foram feitas por um modelo de linguagem, e correções de falantes nativos são bem-vindas.
+  O gerenciador de arquivos tem menos, cerca de 50.
+- **Agentes, quando você permite.** Um agente de IA pode usar os aplicativos por [MCP](https://modelcontextprotocol.io). Vem desligado em cada
+  aplicativo até você ligar. O que tem mais alcance ou não pode ser desfeito só acontece com o seu sim na tela, que vale para aquela vez ou, quando
+  dá para desfazer, até o aplicativo fechar.
+- **Sem telemetria e sem conta.** [PRIVACY.md](PRIVACY.md), em inglês, lista todas as conexões que os programas podem fazer.
+
+## Compilar
+
+A suíte é feita para o Windows 11 em x64; Windows 10 e ARM64 não foram testados. É preciso ter [Rust](https://rustup.rs) 1.100 ou mais novo, git, e
+as Ferramentas de Build do Visual Studio com "Desenvolvimento para desktop com C++" e um SDK do Windows. `cargo xtask doctor` diz o que falta. Depois:
+
+```
+cargo build --release -p rf-app -p rf-elevate -p rf-shellguard -p apps
+scripts/install-suite.ps1 -Build target\release
+```
+
+A primeira compilação demora bastante. O script copia os programas para `%LOCALAPPDATA%\Programs\Lioz` e não muda nenhuma configuração do Windows. A partir dali:
+
+- `setup.exe` abre a Central de aplicativos, onde você escolhe o que abre no lugar dos aplicativos do Windows.
+- `setup.exe on` faz isso com todos, e `setup.exe off` devolve o lugar ao Windows. Para links e tipos de arquivo, ele só oferece os nossos: o padrão é
+  você que escolhe nas Configurações do Windows.
+- "Desinstalar tudo", na Central, remove os programas e mantém os seus arquivos e ajustes.
+
+Dez dos programas, e o servidor para agentes, também compilam e funcionam no Linux, com `cargo build --release -p apps --no-default-features`. Só foram experimentados no X11, por testes
+automáticos: [docs/systems.md](docs/systems.md).
+
+## O que ainda falta
+
+- Instaladores assinados e um endereço de onde venham as versões novas
+- Histórico da área de transferência, captura de tela, áreas de trabalho virtuais, busca no disco inteiro e um Dock em cada monitor
+- Tomar o lugar do Explorer como shell do Windows
+
+A lista completa está em [docs/shell-roadmap.md](docs/shell-roadmap.md).
+
+## Leia também (em inglês)
+
+- [CONTRIBUTING.md](CONTRIBUTING.md): como ajudar
+- [AGENTS.md](AGENTS.md): as regras do código, onde fica cada coisa, como testar
+- [crates/kit/README.md](crates/kit/README.md): o kit gráfico
+- [docs/dev-kit.md](docs/dev-kit.md): como se faz um aplicativo e como os agentes o usam
+- [docs/updates.md](docs/updates.md): como as versões novas são feitas e conferidas
+
+## Licença e créditos
+
+O Lioz está sob a [licença MIT](LICENSE). Ele começou como uma derivação do [rustyfiles](https://github.com/gelenmedya/rustyfiles), de Özer Güzel,
+também MIT: o gerenciador de arquivos e boa parte do que conversa com o Windows vêm de lá. O Lioz é um projeto separado, e os problemas dele devem ser
+relatados aqui.
+
+Algumas partes têm licença própria, como o motor do terminal, do [Rio](https://github.com/raphamorim/rio), código do Alacritty (Apache-2.0), as
+fontes (SIL OFL 1.1) e os ícones do [Lucide](https://lucide.dev) (ISC). [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) cita cada uma; as bibliotecas em Rust estão no `Cargo.lock`.

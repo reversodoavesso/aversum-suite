@@ -1,0 +1,58 @@
+# The terminal engine alone. What was changed and why is in VENDORED.md.
+[workspace]
+members = [
+    "corcovado",
+    "librio",
+    "rio-graphics",
+    "rio-grapheme-width",
+    "rio-unicode",
+    "rio-vt",
+    "teletypewriter",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.5.32"
+authors = ["Raphael Amorim <rapha850@gmail.com>"]
+edition = "2021"
+license = "MIT"
+keywords = ["graphics", "terminal", "application"]
+rust-version = "1.99.1"
+repository = "https://github.com/raphamorim/rio"
+homepage = "https://rioterm.com"
+documentation = "https://github.com/raphamorim/rio#readme"
+readme = "README.md"
+
+[workspace.dependencies]
+teletypewriter = { path = "teletypewriter", version = "0.5.32" }
+rio-grapheme-width = { path = "rio-grapheme-width", version = "0.5.32" }
+corcovado = { path = "corcovado", version = "0.5.32" }
+rio-graphics = { path = "rio-graphics", version = "0.5.32" }
+rio-vt = { path = "rio-vt", version = "0.5.32" }
+rio-unicode = { path = "rio-unicode", version = "0.5.32" }
+
+raw-window-handle = { version = "0.6.2", features = ["std"] }
+parking_lot = "0.12.5"
+rustc-hash = "2.1.3"
+smallvec = { version = "1.15.2", default-features = false }
+simdutf = "0.7.0"
+base64 = "0.23.1"
+image_rs = { package = "image", version = "0.25.10", default-features = false, features = [
+    "gif",
+    "jpeg",
+    "ico",
+    "png",
+    "pnm",
+    "webp",
+    "bmp",
+    "tiff",
+] }
+regex = "1.13.1"
+serde = { version = "1.0.229", features = ["derive"] }
+libc = "0.2.189"
+bitflags = "2.9.0"
+tracing = "0.1.41"
+flate2 = "1.1.9"
+
+[profile.dev]
+debug = "line-tables-only"

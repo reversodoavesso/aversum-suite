@@ -1,0 +1,61 @@
+name: Suite on Linux
+
+# The programs that are not of Windows alone (docs/systems.md). Only by hand: Actions > Suite on Linux > Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suite-linux
+  cancel-in-progress: true
+
+jobs:
+  suite-linux:
+    name: ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: system
+            run: cargo test --locked --no-fail-fast -p system -p lang -p rf-linux -p rf-nearby
+          - part: tests
+            run: |
+              sudo locale-gen pt_BR.UTF-8
+              cargo test --locked --no-fail-fast -p apps -p suite -p kit -p rf-ui --no-default-features
+          - part: windows
+            run: |
+              cargo build --locked -p apps --no-default-features
+              sudo locale-gen pt_BR.UTF-8
+              export LANG=pt_BR.UTF-8
+              XDG_CURRENT_DESKTOP=GNOME xvfb-run -a -s "-screen 0 1280x900x24 +extension GLX +extension Composite" dbus-run-session scripts/try-linux.sh target/debug shots
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev libasound2-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfreetype-dev libfontconfig1-dev
+      - name: A screen to open them on
+        if: matrix.part == 'windows'
+        run: sudo apt-get install -y --no-install-recommends xvfb xfwm4 xfconf picom feh xdotool imagemagick dbus dbus-x11 mesa-vulkan-drivers libgl1-mesa-dri libegl1 fontconfig fonts-noto-core xdg-utils libglib2.0-bin gsettings-desktop-schemas dconf-gsettings-backend dconf-service xdg-desktop-portal xdg-desktop-portal-gtk
+      - name: Rust
+        # the "stable" branch, pinned to its commit, as in ci.yml
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: suite-linux-${{ matrix.part }}
+          cache-on-failure: true
+      - run: ${{ matrix.run }}
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.part == 'windows'
+        with:
+          name: shots
+          path: shots
+          retention-days: 7

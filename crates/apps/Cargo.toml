@@ -1,0 +1,148 @@
+[package]
+name = "apps"
+description = "The suite's apps on the shared kit: dock, lock screen, notes, image viewer, terminal and web browser"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "editor"
+path = "src/bin/editor/main.rs"
+
+[[bin]]
+name = "clock"
+path = "src/bin/clock/main.rs"
+
+[[bin]]
+name = "player"
+path = "src/bin/player/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "pdf"
+path = "src/bin/pdf/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "admin"
+path = "src/bin/admin/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "downloads"
+path = "src/bin/downloads/main.rs"
+
+[[bin]]
+name = "browser"
+path = "src/bin/browser/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "agent"
+path = "src/bin/agent.rs"
+
+[[bin]]
+name = "dock"
+path = "src/bin/dock/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "lock"
+path = "src/bin/lock.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "notes"
+path = "src/bin/notes.rs"
+
+[[bin]]
+name = "terminal"
+path = "src/bin/terminal/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "viewer"
+path = "src/bin/viewer/main.rs"
+
+[[bin]]
+name = "setup"
+path = "src/bin/setup/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "settings"
+path = "src/bin/settings/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "tasks"
+path = "src/bin/tasks/main.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "camera"
+path = "src/bin/camera.rs"
+required-features = ["windows-programs"]
+
+[[bin]]
+name = "recorder"
+path = "src/bin/recorder.rs"
+required-features = ["windows-programs"]
+
+[features]
+# The programs that only Windows can run. Elsewhere: --no-default-features. `docs/systems.md`
+default = ["windows-programs"]
+windows-programs = []
+
+[dependencies]
+lang.workspace = true
+aes-gcm = "0.11"
+anyhow.workspace = true
+argon2 = "0.6"
+base64 = "0.22"
+dirs.workspace = true
+futures.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+getrandom = "0.4"
+gpui.workspace = true
+image = { workspace = true, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+# The text of a PDF and where it stands, which Windows does not give
+hayro-interpret = "0.10"
+# The hours of calendars from the web, each in a time zone of its own
+jiff = "1.1"
+kit = { path = "../kit" }
+# Torrents. Without its web server
+librqbit = { version = "9.1", default-features = false, features = ["default-tls"] }
+# The terminal's engine
+librio = { path = "../../vendor/rio/librio" }
+rf-core.workspace = true
+rf-nearby.workspace = true
+rf-player.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+suite = { path = "../suite" }
+system.workspace = true
+# (3.5 only, as in rf-app: ureq 3.6 brings aws-lc-rs)
+ureq = { version = "~3.5", features = ["platform-verifier", "win-system-proxy"] }
+url = "2"
+zeroize = { version = "1", features = ["serde"] }
+# The setup carries the programs packed
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rf-win.workspace = true
+# The signature of new versions
+ring = "0.17"
+webview2-com = "0.39"
+windows.workspace = true
+windows-registry = "0.6"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+serde_json.workspace = true
+zstd.workspace = true

@@ -1,0 +1,27 @@
+# Every program of the suite. Read by build.rs, setup.rs, scripts/icons.ps1 and scripts/install-suite.ps1: a new app is one line here.
+# {} is the suite's name.
+#
+# built name | installed as | what Windows calls it | glyph of its icon | name in the Start menu, or - to stay out of it
+admin | {} Admin.exe | {} Administração | wrench | Administração
+agent | {} Agent.exe | {} Acesso para agentes | sparkles | -
+browser | Rumo.exe | Rumo | globe | Rumo
+calculator | {} Calculator.exe | {} Calculadora | calculator | Calculadora
+clock | {} Clock.exe | {} Relógio | clock | Relógio
+dock | {} Dock.exe | {} Dock | panel-bottom | -
+downloads | {} Downloads.exe | {} Downloads | download | Downloads
+editor | {} Editor.exe | {} Editor de texto | file-text | Editor de texto
+fonts | {} Fonts.exe | {} Fontes | type | Fontes
+player | {} Player.exe | {} Player | play | Vídeo e música
+recorder | {} Recorder.exe | {} Gravador | mic | Gravador de som
+pdf | {} PDF.exe | {} PDF | book-open | Leitor de PDF
+planner | {} Planner.exe | {} Calendário | calendar-days | Calendário
+nearby | {} Nearby.exe | {} Enviar por perto | send | Enviar por perto
+draw | {} Draw.exe | {} Desenho | paintbrush | Desenho
+camera | {} Camera.exe | {} Câmera | camera | Câmera
+settings | {} Settings.exe | {} Ajustes | sliders-horizontal | Ajustes
+lock | {}.scr | {} Lock | lock | -
+notes | {} Notes.exe | {} Notas | file-pen | Notas
+setup | setup.exe | {} Central | layout-grid | Central de aplicativos
+tasks | {} Tasks.exe | {} Tarefas | activity | Tarefas
+terminal | {} Terminal.exe | {} Terminal | terminal | Terminal
+viewer | {} Images.exe | {} Imagens | image | Imagens
