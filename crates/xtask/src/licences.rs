@@ -6,12 +6,29 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Found, root, says};
+use super::{Found, root, says_in};
+
+/// A workspace, and the file with the licences of what its programs are made of.
+pub struct Of {
+    folder: &'static str,
+    file: &'static str,
+    programs: &'static [&'static str],
+    head: &'static str,
+}
 
 /// The setup puts it beside the programs.
-const FILE: &str = "crates/apps/libraries.txt";
-const PROGRAMS: [&str; 4] = ["apps", "rf-app", "rf-elevate", "rf-shellguard"];
-const HEAD: &str = "Libraries of the suite and their licences\n\nMade by `cargo xtask licences`. The parts that were taken into the suite's own code are in THIRD-PARTY-NOTICES.md.\nThe source of each library, in the version used here, is at the address beside its name.\n";
+pub const SUITE: Of = Of {
+    folder: ".",
+    file: "crates/apps/libraries.txt",
+    programs: &["apps", "rf-app", "rf-elevate", "rf-shellguard"],
+    head: "Libraries of the suite and their licences\n\nMade by `cargo xtask licences`. The parts that were taken into the suite's own code are in THIRD-PARTY-NOTICES.md.\nThe source of each library, in the version used here, is at the address beside its name.\n",
+};
+pub const REELIOZ: Of = Of {
+    folder: "reelioz",
+    file: "reelioz/LIBRARIES.txt",
+    programs: &["reelioz"],
+    head: "Libraries of Reelioz and their licences\n\nMade by `cargo xtask licences`. The parts that were taken into its own code are in THIRD_PARTY_NOTICES.md.\nThe source of each library, in the version used here, is at the address beside its name.\n",
+};
 const ZLIB: &str = "This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable for any damages\narising from the use of this software.\n\nPermission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it and redistribute it\nfreely, subject to the following restrictions:\n\n1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If you use this software\n   in a product, an acknowledgment in the product documentation would be appreciated but is not required.\n2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.\n3. This notice may not be removed or altered from any source distribution.";
 
 struct Package {
@@ -76,6 +93,16 @@ fn read(file: &Path) -> Result<String, String> {
     Ok(text.trim_start_matches('\u{feff}').lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim_matches('\n').to_owned())
 }
 
+/// Code of others that a package carries, with a licence in a folder of its own.
+const INNER: [(&str, &str); 6] = [
+    ("aws-lc-sys", "aws-lc/LICENSE"),
+    ("aws-lc-sys", "aws-lc/third_party/fiat/LICENSE"),
+    ("ring", "third_party/fiat/LICENSE"),
+    ("rquickjs-sys", "quickjs/LICENSE"),
+    ("tracing-core", "src/spin/LICENSE"),
+    ("zstd-sys", "zstd/LICENSE"),
+];
+
 /// The words of a licence, for a package that only names it.
 fn standard(p: &Package, all: &[Package]) -> Result<String, String> {
     let of = |name: &str| all.iter().find(|p| p.name == name).ok_or_else(|| format!("{name}, whose text {} needs, is gone", p.name)).and_then(|p| read(files(p).first().ok_or("it has no file")?));
@@ -89,7 +116,7 @@ fn standard(p: &Package, all: &[Package]) -> Result<String, String> {
             format!("MIT License\n\n{}", &own[own.find("Permission").ok_or("LICENSE has no permission")?..])
         }
         "Apache-2.0" => read(&root().join("vendor/rio/LICENSE-APACHE"))?,
-        "MPL-2.0" => of("option-ext")?,
+        l if l.contains("MPL-2.0") => of("option-ext")?,
         "Zlib" => ZLIB.into(),
         other => return Err(format!("{} {} has no licence file, and {other} is not known here", p.name, p.version)),
     };
@@ -102,10 +129,10 @@ fn standard(p: &Package, all: &[Package]) -> Result<String, String> {
     Ok(format!("By {whose}\n\n{text}"))
 }
 
-fn made() -> Result<String, String> {
+fn made(what: &Of) -> Result<String, String> {
     let mut args = vec!["tree", "--locked", "-e", "normal,no-proc-macro", "--target", "x86_64-pc-windows-msvc", "--prefix", "none", "--no-dedupe", "-f", "{p}|{l}|{r}"];
-    args.extend(PROGRAMS.iter().flat_map(|p| ["-p", p]));
-    let tree = says("cargo", &args).ok_or("`cargo tree` failed")?;
+    args.extend(what.programs.iter().flat_map(|p| ["-p", p]));
+    let tree = says_in(&root().join(what.folder), "cargo", &args).ok_or("`cargo tree` failed")?;
     let mut lines: Vec<_> = tree.lines().collect();
     lines.sort();
     lines.dedup();
@@ -117,7 +144,10 @@ fn made() -> Result<String, String> {
     let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for p in &all {
         let own = files(p);
-        let found = if own.is_empty() { vec![standard(p, &all)?] } else { own.iter().map(|f| read(f)).collect::<Result<_, _>>()? };
+        let mut found: Vec<_> = if own.is_empty() { vec![standard(p, &all)?] } else { own.iter().map(|f| read(f)).collect::<Result<_, _>>()? };
+        for (_, inner) in INNER.iter().filter(|(name, _)| *name == p.name) {
+            found.push(read(&p.folder.join(inner))?);
+        }
         for text in found {
             texts.entry(text).or_default().push(format!("{} {} ({})\n  {}", p.name, p.version, p.licence, p.source));
         }
@@ -128,18 +158,19 @@ fn made() -> Result<String, String> {
     }).collect();
     parts.sort();
     let line = "=".repeat(100);
-    Ok(parts.into_iter().fold(HEAD.to_owned(), |all, (of, text)| format!("{all}\n{line}\n{of}\n\n{text}\n")))
+    Ok(parts.into_iter().fold(what.head.to_owned(), |all, (of, text)| format!("{all}\n{line}\n{of}\n\n{text}\n")))
 }
 
-pub fn write() -> Found {
-    let text = made()?;
-    std::fs::write(root().join(FILE), &text).map_err(|e| e.to_string())?;
-    Ok(format!("{FILE}, {} KB", text.len() >> 10))
+pub fn write(what: &Of) -> Found {
+    let text = made(what)?;
+    std::fs::write(root().join(what.file), &text).map_err(|e| e.to_string())?;
+    Ok(format!("{}, {} KB", what.file, text.len() >> 10))
 }
 
-pub fn fit() -> Found {
-    let there = std::fs::read_to_string(root().join(FILE)).unwrap_or_default().replace('\r', "");
-    if there == made()? { Ok(format!("{FILE} fits Cargo.lock")) } else { Err(format!("{FILE} is not of these packages: run `cargo xtask licences` and look at what changed")) }
+pub fn fit(what: &Of) -> Found {
+    let file = what.file;
+    let there = std::fs::read_to_string(root().join(file)).unwrap_or_default().replace('\r', "");
+    if there == made(what)? { Ok(format!("{file} fits Cargo.lock")) } else { Err(format!("{file} is not of these packages: run `cargo xtask licences` and look at what changed")) }
 }
 
 #[cfg(test)]

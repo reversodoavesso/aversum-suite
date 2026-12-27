@@ -31,7 +31,7 @@ pub struct Central {
     /// A program that is about to go.
     pub leaving: Option<&'static Item>,
     /// Those that are installed beside the suite.
-    beside: Vec<&'static Beside>,
+    pub beside: Vec<&'static Beside>,
     /// How the last work ended.
     pub last: Option<Report>,
     /// The search that is under way: an older one that ends later is not heard.
@@ -57,6 +57,10 @@ impl Central {
 
     fn has(&self, id: &str) -> bool {
         self.offered().is_some_and(|o| o.has(id))
+    }
+
+    fn has_beside(&self, it: &Beside) -> bool {
+        self.offered().is_some_and(|o| o.has_beside(it))
     }
 }
 
@@ -115,7 +119,7 @@ impl Setup {
             Act::Tab(tab) => self.central.tab = tab.min(UPDATES),
             Act::Show(which) => self.central.shown = which.min(2),
             Act::Launch { id } => {
-                if let Some(beside) = catalog::BESIDE.iter().find(|b| b.item.id == id) {
+                if let Some(beside) = catalog::find_beside(&id) {
                     let exe = beside.installed(&place::root()).ok_or(Refusal::Unknown(id))?;
                     launch(cx, move || std::process::Command::new(exe).spawn().map(drop));
                     return done();
@@ -128,9 +132,16 @@ impl Setup {
                 launch(cx, move || std::process::Command::new(exe).spawn().map(drop));
             }
             Act::Add { id } => {
+                let nowhere = t!("Não há de onde trazer este aplicativo. Escolha um lugar em Atualizações.");
+                if let Some(beside) = catalog::find_beside(&id) {
+                    let Some(source) = self.central.offered().filter(|o| o.has_beside(beside)).map(|o| o.source.clone()) else { return failed(nowhere) };
+                    self.central.last = None;
+                    self.begin_work(cx, move |told| work::add_beside(&source, beside, told));
+                    return done();
+                }
                 let item = item(&id)?;
                 if !self.central.has(item.id) {
-                    return failed(t!("Não há de onde trazer este aplicativo. Escolha um lugar em Atualizações."));
+                    return failed(nowhere);
                 }
                 return self.work_on(|p| { p.install.insert(item.id); }, true, cx);
             }
@@ -138,16 +149,25 @@ impl Setup {
                 let item = item(&id)?;
                 return self.work_on(|p| if on && item.takes.is_some() { p.replace.insert(item.id); } else { p.replace.remove(item.id); }, false, cx);
             }
-            Act::AskAway { id } => self.central.leaving = Some(item(&id)?),
+            Act::AskAway { id } => self.central.leaving = Some(match catalog::find_beside(&id) {
+                Some(beside) => &beside.item,
+                None => item(&id)?,
+            }),
             Act::Away => {
                 let Some(item) = self.central.leaving.take() else { return Err(Refusal::NeedsUser) };
+                if let Some(beside) = catalog::find_beside(item.id) {
+                    self.central.last = None;
+                    self.begin_work(cx, move |told| work::remove_beside(beside, told));
+                    return done();
+                }
                 return self.work_on(|p| { p.install.remove(item.id); }, false, cx);
             }
             Act::Update => {
-                if self.central.offered().is_none_or(|o| !matches!(o.standing, Standing::Newer | Standing::Uneven)) {
+                if self.central.offered().is_none_or(|o| !matches!(o.standing, Standing::Newer | Standing::Uneven | Standing::Beside)) {
                     return failed(t!("Não há nada para atualizar."));
                 }
-                return self.work_on(|_| (), true, cx);
+                let beside = self.central.offered().map(|o| o.beside.clone()).unwrap_or_default();
+                return self.work_on(|p| p.beside = beside, true, cx);
             }
             Act::Check => {
                 if self.central.choice.shelf().is_some() {
@@ -246,10 +266,24 @@ impl Setup {
         SettingRow::new(lang::say(item.name), control).about(lang::say(item.about)).icon(item.icon).into_any_element()
     }
 
-    /// One that is not of the suite: it is opened, and has its own way in and out.
-    fn companion(&self, item: &'static Item, cx: &mut Context<Self>) -> AnyElement {
-        let open = Button::new(ElementId::Name(format!("open-{}", item.id).into()), t!("Abrir")).compact().on_click(press(cx, Act::Launch { id: item.id.into() }));
-        SettingRow::new(lang::say(item.name), open).about(lang::say(item.about)).icon(item.icon).into_any_element()
+    /// One that is not of the suite: it comes alone, and takes no place of Windows.
+    fn companion(&self, it: &'static Beside, here: bool, cx: &mut Context<Self>) -> AnyElement {
+        let item = &it.item;
+        let id = || item.id.to_string();
+        let named = |what: &str| ElementId::Name(format!("{what}-{}", item.id).into());
+        let control = h_flex().gap(space::SM);
+        let control = if here {
+            let changes = self.central.offered().is_some_and(|o| matches!(o.standing, Standing::Newer | Standing::Beside) && o.beside.contains(item.id));
+            let menu = vec![MenuItem::new(t!("Remover")).icon(IconName::Trash).danger().on_click(press(cx, Act::AskAway { id: id() }))];
+            control
+                .when(changes, |d| d.child(Badge::new(t!("Versão nova"), Tone::Accent)))
+                .child(Button::new(named("open"), t!("Abrir")).compact().on_click(press(cx, Act::Launch { id: id() })))
+                .child(MenuButton::new(named("more"), tf!("Mais ações para {}", lang::say(item.name)), menu).icon_only(IconName::Ellipsis))
+        } else {
+            let size = self.central.offered().and_then(|o| o.source.beside_size(it)).map(size_text).unwrap_or_default();
+            control.child(muted(size, cx)).child(Button::new(named("add"), t!("Instalar")).compact().on_click(press(cx, Act::Add { id: id() })))
+        };
+        SettingRow::new(lang::say(item.name), control).about(lang::say(item.about)).icon(item.icon).into_any_element()
     }
 
     /// What the user has to know, on both pages.
@@ -292,8 +326,13 @@ impl Setup {
         let mut found = false;
         for group in &GROUPS {
             let mut rows: Vec<_> = group.items.iter().filter(fits).map(|i| self.program(i, cx)).collect();
-            let beside = self.central.beside.iter().filter(|b| self.central.shown != 2 && b.group == group.name && named(&b.item));
-            rows.extend(beside.map(|b| self.companion(&b.item, cx)));
+            for b in catalog::BESIDE.iter().filter(|b| b.group == group.name && named(&b.item)) {
+                let here = self.central.beside.iter().any(|h| h.item.id == b.item.id);
+                // One that is not here is shown when it can be brought.
+                if if here { self.central.shown != 2 } else { self.central.shown != 1 && self.central.has_beside(b) } {
+                    rows.push(self.companion(b, here, cx));
+                }
+            }
             if !rows.is_empty() {
                 found = true;
                 out.push(setting_group(lang::say(group.name), rows, cx).into_any_element());
@@ -317,11 +356,16 @@ impl Setup {
             Feed::Failed(why) => SettingRow::new(t!("Não foi possível procurar"), check().on_click(press(cx, Act::Check))).about(why.clone()).icon(IconName::TriangleAlert).into_any_element(),
             Feed::Ready(None) => SettingRow::new(t!("Nenhum lugar para procurar versões"), div()).about(t!("Escolha abaixo uma pasta ou um instalador.")).icon(IconName::Info).into_any_element(),
             Feed::Ready(Some(o)) => {
-                let (n, bytes) = (o.change.len(), size_text(o.bytes));
+                let (n, bytes) = (o.change.len() + o.beside.len(), size_text(o.bytes));
                 let update = |text| Button::new("update", text).on_click(press(cx, Act::Update));
                 match o.standing {
                     Standing::Newer => SettingRow::new(tf!("Saiu o {} {}", apps::SUITE, o.version), update(t!("Atualizar")).kind(ButtonKind::Primary))
                         .about(tn!(n, "Muda 1 aplicativo, {bytes}", "Mudam {n} aplicativos, {bytes}")).icon(IconName::Download).into_any_element(),
+                    Standing::Beside => {
+                        let names: Vec<_> = o.besides().map(|(b, version)| tf!("Saiu o {} {}", lang::say(b.item.name), version)).collect();
+                        SettingRow::new(names.join(", "), update(t!("Atualizar")).kind(ButtonKind::Primary))
+                            .about(tn!(n, "Muda 1 aplicativo, {bytes}", "Mudam {n} aplicativos, {bytes}")).icon(IconName::Download).into_any_element()
+                    }
                     Standing::Same => SettingRow::new(t!("Tudo em dia"), check().on_click(press(cx, Act::Check))).about(tf!("A versão {} é a mais nova.", o.version)).icon(IconName::CircleCheck).into_any_element(),
                     Standing::Uneven => SettingRow::new(t!("Alguns arquivos não são os desta versão"), update(t!("Reparar")))
                         .about(tn!(n, "Troca 1 aplicativo, {bytes}", "Troca {n} aplicativos, {bytes}")).icon(IconName::Wrench).into_any_element(),

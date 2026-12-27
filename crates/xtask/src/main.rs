@@ -19,7 +19,11 @@ fn root() -> PathBuf {
 
 /// What a program prints, when it starts and ends well.
 fn says(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).current_dir(root()).stdin(Stdio::null()).output().ok()?;
+    says_in(&root(), program, args)
+}
+
+fn says_in(folder: &Path, program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).current_dir(folder).stdin(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
@@ -76,9 +80,9 @@ fn locked() -> Found {
         .ok_or_else(|| "Cargo.lock does not fit the Cargo.toml files: build once, look at what changed in it, and commit it".into())
 }
 
-fn deny() -> Found {
+fn deny(manifest: &str) -> Found {
     tool("deny")?;
-    passes("cargo-deny", &["check", "--hide-inclusion-graph", "-A", "duplicate", "advisories", "bans", "licenses", "sources"])
+    passes("cargo-deny", &["--manifest-path", manifest, "check", "--hide-inclusion-graph", "-A", "duplicate", "advisories", "bans", "licenses", "sources"])
 }
 
 fn vet() -> Found {
@@ -135,7 +139,9 @@ fn main() -> ExitCode {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["doctor"] => tell(vec![("Rust", rust()), ("C++ tools", linker()), ("Windows SDK", sdk()), ("git", git()), ("cargo-deny", tool("deny")), ("cargo-vet", tool("vet"))]),
         ["check", ref file @ ..] if file.len() < 2 => {
-            let mut all = vec![("Locked versions", locked()), ("Flaws, licences and sources", deny()), ("Looked at", vet()), ("Licences that go with the programs", licences::fit())];
+            let mut all = vec![("Locked versions", locked()), ("Flaws, licences and sources", deny("Cargo.toml")), ("Looked at", vet()), ("Licences that go with the programs", licences::fit(&licences::SUITE)),
+                // It is beside the suite, with a list of packages of its own.
+                ("Flaws, licences and sources of Reelioz", deny("reelioz/Cargo.toml")), ("Licences that go with Reelioz", licences::fit(&licences::REELIOZ))];
             all.extend(file.first().map(|f| ("Finished file", defender(Path::new(f)))));
             tell(all)
         }
@@ -146,7 +152,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        ["licences"] => tell(vec![("Licences", licences::write())]),
+        ["licences"] => tell(vec![("Licences", licences::write(&licences::SUITE)), ("Licences of Reelioz", licences::write(&licences::REELIOZ))]),
         _ => {
             eprintln!("cargo xtask doctor | check [file] | licences | new-app <id> <name> [icon]\n  such as: cargo xtask new-app agenda \"Agenda\" calendar-days");
             ExitCode::FAILURE

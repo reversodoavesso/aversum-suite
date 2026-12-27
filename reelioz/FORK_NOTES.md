@@ -4,6 +4,9 @@ Based on [Reelix](https://github.com/demonzoned/Reelix) at `606fa71` (0.8.7), by
 folder keeps that licence, and is a workspace of its own beside the MIT-licensed suite: nothing of the suite links to it. The crates of the original
 keep their names, `reelix-*`, so that its new versions can be merged.
 
+The source of the program that came with a version of the suite is in <https://github.com/reversodoavesso/lioz-suite>, folder `reelioz`, at the
+tag of that version, with what it takes to build it. The licences of its libraries, and where the source of each is, are in `LIBRARIES.txt`.
+
 ## Changed
 
 - **A native window in the place of the web page.** `crates/reelioz` draws everything with the Lioz Kit, on GPUI and Direct3D 11. The web page of the original,
@@ -33,9 +36,13 @@ compare the versions of `gpui` and the `[patch.crates-io]` in `Cargo.toml`. The 
 
 ## Build
 
+The App Center of the suite brings it, updates it and takes it away: `docs/updates.md` of the suite. What it brings is the program and its licences, with no
+helper and no definition of a site. FFmpeg, ffprobe and yt-dlp work when their files are beside the program, on the `PATH`, or named in its settings.
+The App Center does not touch them, nor the folder `definitions`.
+
 `build-local.ps1` audits the packages and builds into `dist`, and `install-local.ps1` installs that on this PC. What only one PC has goes in `local`, which is not in the
 repository: `local/tools` (FFmpeg, ffprobe, yt-dlp and their licences) and `local/definitions` (Cardigann definitions of the sites its owner chose). Without
-them it is built all the same.
+them it is built all the same. `cargo xtask licences`, in the suite, writes `LIBRARIES.txt` again after a package changed.
 
 ## Not tried yet
 

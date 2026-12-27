@@ -1699,6 +1699,7 @@ async fn about(api: &Api) -> ApiResult<Content> {
             line("Sistema", format!("{} {}", s.os, s.arch)),
             line("Dados", s.data_dir.unwrap_or_default()),
             line("Baseado em", "Reelix, de Mark Van Hare e colaboradores".into()),
+            line("Código-fonte", format!("github.com/reversodoavesso/lioz-suite, pasta reelioz, marca v{}", option_env!("SUITE_VERSION").unwrap_or_default())),
             line("Licença", "GPL-3.0-or-later; Lioz Kit e rf-ui sob MIT; ícones Lucide sob ISC".into()),
         ],
     };

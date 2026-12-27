@@ -118,7 +118,9 @@ The kit draws with GPUI (<https://github.com/zed-industries/zed>), copyright Zed
 
 The source holds none. A build takes along the ones its owner puts in `local/definitions`, with their licence beside them.
 
-## Programs shipped next to the portable desktop app
+## Programs that a build of one's own may have beside it
+
+What the App Center of the suite brings has none of these.
 
 They are separate programs that the app starts when needed. They are not linked into it. Their license texts are in
 `licenses` in the portable folder.

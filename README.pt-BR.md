@@ -67,8 +67,8 @@ automáticos: [docs/systems.md](docs/systems.md).
 ## Reelioz
 
 [reelioz/](reelioz) é um programa à parte da suíte: filmes, séries, livros e música numa só biblioteca, que ele acompanha, procura e mantém em ordem.
-É uma versão modificada do [Reelix](https://github.com/demonzoned/Reelix) com o nosso visual, e tem licença própria, GPL-3.0-or-later. Ainda não tem
-instalador: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) diz, em inglês, como compilar. A Central o abre onde ele está instalado.
+É uma versão modificada do [Reelix](https://github.com/demonzoned/Reelix) com o nosso visual, e tem licença própria, GPL-3.0-or-later. É opcional:
+a partir da versão 0.2.2 a Central instala, atualiza e remove, sem definições de sites. [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) diz, em inglês, como compilar.
 
 ## O que ainda falta
 

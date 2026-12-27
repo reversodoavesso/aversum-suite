@@ -33,7 +33,7 @@ a fork of an MIT-licensed file manager. Credits are in `crates/kit/README.md`, `
 | `crates/xtask` | `cargo xtask new-app`, `doctor` and `check` |
 | `crates/parts` | What is still to be built, one skeleton each. Not installed |
 | `crates/apps` | Dock with launcher, quick settings and tiling; settings, task manager, administration, calculator, lock screen, notes, text editor, clock, calendar, camera, drawing, sending to nearby devices, downloads and torrents, video and music player, PDF reader, sound recorder, fonts, the server for agents, image viewer and editor, terminal, setup; the browser |
-| `reelioz` | A program beside the suite, a fork under the GPL and a workspace of its own: `FORK_NOTES.md`. No code goes from it to the suite. What only one PC has stays in `reelioz/local`, out of git. Its About page names the original |
+| `reelioz` | A program beside the suite, a fork under the GPL and a workspace of its own: `FORK_NOTES.md`. No code goes from it to the suite. What only one PC has stays in `reelioz/local`, out of git. Its About page names the original. The App Center brings it with its licences (`BESIDE` in `setup/catalog.rs`): a new library of it goes into `reelioz/LIBRARIES.txt` by `cargo xtask licences` |
 | `vendor/rio` | The terminal's engine, a trimmed fork. `VENDORED.md` lists the changes and its tests |
 | `crates/rf-app` | The file manager's interface |
 | `crates/rf-win` | Everything that talks to Windows |

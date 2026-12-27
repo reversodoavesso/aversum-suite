@@ -332,7 +332,9 @@ impl Setup {
                 let now = told.lock().map(|t| t.clone()).unwrap_or_default();
                 let head = if self.leaving { t!("Desinstalando") } else if self.central.on { t!("Mudando a suíte") } else { t!("Instalando") };
                 let last = if now.waits {
-                    h_flex().gap(space::MD).child(div().flex_1().child(muted(t!("Nada mudou ainda: os programas trocam todos juntos no fim."), cx)))
+                    // (not true any more once the suite changed)
+                    let still = (!now.rest).then(|| muted(t!("Nada mudou ainda: os programas trocam todos juntos no fim."), cx));
+                    h_flex().gap(space::MD).child(div().flex_1().children(still))
                         .child(Button::new("stop", t!("Parar")).disabled(now.stop).on_click(press(cx, Act::Stop)))
                 } else {
                     h_flex().child(muted(t!("Não desligue o computador agora."), cx))
@@ -374,6 +376,10 @@ impl Setup {
         let mut out = vec![
             title(tf!("Desinstalar o {}", apps::SUITE), t!("O Windows volta a usar os aplicativos dele. Seus arquivos, notas e ajustes ficam no computador."), cx).into_any_element(),
         ];
+        for b in &self.central.beside {
+            let text = format!("{} {}", tf!("{} também será removido.", lang::say(b.item.name)), t!("Seus arquivos e ajustes ficam."));
+            out.push(Banner::new(b.item.id, text, Tone::Neutral).into_any_element());
+        }
         if !self.removed.is_empty() {
             out.push(Banner::new("still-gone", t!("Estes aplicativos do Windows foram removidos por aqui. Devolva antes de desinstalar, para não ficar sem nenhum."), Tone::Warning).into_any_element());
             out.extend(self.removed_group(cx));

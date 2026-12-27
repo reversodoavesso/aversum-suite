@@ -5,6 +5,11 @@ fn main() {
     use std::{env, fs, path::PathBuf};
 
     println!("cargo:rerun-if-changed=assets/reelioz.ico");
+    // A versão da suíte com que ele sai: a marca do repositório onde está o seu código.
+    println!("cargo:rerun-if-changed=../../../crates/apps/Cargo.toml");
+    let suite = fs::read_to_string("../../../crates/apps/Cargo.toml").unwrap_or_default();
+    let suite = suite.lines().find_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).unwrap_or_default();
+    println!("cargo:rustc-env=SUITE_VERSION={suite}");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     // Ao lado do roteiro, para nenhum caminho precisar de escape dentro dele.
     fs::copy("assets/reelioz.ico", out.join("reelioz.ico")).expect("copia o ícone");

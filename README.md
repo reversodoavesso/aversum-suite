@@ -67,8 +67,8 @@ automated tests: [docs/systems.md](docs/systems.md).
 ## Reelioz
 
 [reelioz/](reelioz) is a program beside the suite: films, series, books and music in one library, which it follows, searches for and keeps in order.
-It is a modified version of [Reelix](https://github.com/demonzoned/Reelix) with our look, and has a license of its own, GPL-3.0-or-later. It comes with
-no installer yet: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) says how to build it. The App Center opens it where it is installed.
+It is a modified version of [Reelix](https://github.com/demonzoned/Reelix) with our look, and has a license of its own, GPL-3.0-or-later. It is optional:
+from version 0.2.2 the App Center installs, updates and removes it, without definitions of sites. [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md) says how to build it.
 
 ## Not done yet
 

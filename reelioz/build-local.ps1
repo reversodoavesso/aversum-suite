@@ -32,7 +32,7 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path 
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item "$target\$folder\reelioz.exe" "$out\Reelioz.exe" -Force
 Copy-Item "$repo\LICENSE" "$out\LICENSE.txt" -Force
-Copy-Item "$repo\THIRD_PARTY_NOTICES.md", "$repo\FORK_NOTES.md" $out -Force
+Copy-Item "$repo\THIRD_PARTY_NOTICES.md", "$repo\FORK_NOTES.md", "$repo\LIBRARIES.txt" $out -Force
 if (Test-Path "$repo\local\definitions") {
     New-Item -ItemType Directory -Force "$out\definitions" | Out-Null
     Copy-Item "$repo\local\definitions\*" "$out\definitions" -Force
