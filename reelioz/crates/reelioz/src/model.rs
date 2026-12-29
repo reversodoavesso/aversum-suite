@@ -49,7 +49,7 @@ pub enum Settings {
     Radio,
     Direct,
     Requests,
-    /// A aparência é uma só para todos os apps do Lioz Kit neste PC.
+    /// A aparência é uma só para todos os apps do Aversum Kit neste PC.
     Look,
 }
 

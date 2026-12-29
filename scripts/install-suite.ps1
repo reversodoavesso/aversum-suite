@@ -2,11 +2,19 @@
 # takes it back. For work on the suite: who only wants to use it gets the file that `pack-suite.ps1` writes.
 param(
     [Parameter(Mandatory)][string]$Build,
-    [string]$Name = 'Lioz',
-    [string]$To = "$env:LOCALAPPDATA\Programs\$Name",
+    [string]$Name,
+    [string]$To,
     [string[]]$Only
 )
 $ErrorActionPreference = 'Stop'
+
+# Use the same identity as the resource compiler and the running apps.
+if (-not $Name) {
+    $source = [IO.File]::ReadAllText("$PSScriptRoot\..\crates\kit\src\files.rs")
+    if ($source -cnotmatch 'pub const SUITE: &str = "([^"]+)";') { throw 'Missing suite name in kit' }
+    $Name = $Matches[1]
+}
+if (-not $To) { $To = Join-Path $env:LOCALAPPDATA "Programs\$Name" }
 
 # Built name, installed name
 $files = @(

@@ -42,7 +42,7 @@ pub struct Group {
     pub items: &'static [Item],
 }
 
-pub const GROUPS: [Group; 5] = [
+pub const GROUPS: [Group; 6] = [
     Group { name: m!("Área de trabalho"), items: &[
         item("dock", IconName::PanelBottom, m!("Dock"), m!("Barra com os aplicativos, busca, ajustes rápidos e janelas lado a lado"))
             .takes(m!("Abre com o Windows, no lugar da barra de tarefas")).essential(),
@@ -76,6 +76,16 @@ pub const GROUPS: [Group; 5] = [
         item("browser", IconName::Globe, "Rumo", m!("Navegador com cofre de senhas")).takes(m!("Aparece como opção de navegador")),
         item("downloads", IconName::Download, m!("Downloads"), m!("Busca, baixa e compartilha arquivos e torrents")).takes(m!("Aparece como opção para torrents e links magnéticos")),
         item("nearby", IconName::Send, m!("Enviar por perto"), m!("Passa arquivos para aparelhos na mesma rede")),
+    ] },
+    Group { name: m!("Criação"), items: &[
+        item("skendor", IconName::Layers, "Skendor Studio", m!("Cena 3D, mundo, câmera e orquestração")),
+        item("cromel", IconName::Palette, "Cromel Surface", m!("Foto, pintura, texturas PBR e cor")),
+        item("glifora", IconName::PenTool, "Glifora Vector", m!("Vetor, UI/HUD, ícones e tipografia")),
+        item("ondel", IconName::Music, "Ondel Audio", m!("DAW, SFX, mixagem e trilha sonora")),
+        item("kadrel", IconName::Film, "Kadrel Motion", m!("Vídeo, cutscenes, VFX e legendas")),
+        item("plandra", IconName::Ruler, "Plandra CAD", m!("Plantas 2D, interiores e blockout")),
+        item("tablen", IconName::BookOpen, "Tablen Codex", m!("Planilhas, balanceamento e narrativa")),
+        item("ignera", IconName::Sparkles, "Ignera Muse", m!("IA generativa, moodboards e aprovações")),
     ] },
 ];
 

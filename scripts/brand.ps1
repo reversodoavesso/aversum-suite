@@ -178,11 +178,13 @@ foreach ($ico in 'suitefiles.ico', 'directlook.ico') {
 "logo: $($ms.Length) bytes, ratio $([string]::Format($inv,'{0:0.00}',$width/1000))"
 
 # The suite's own apps read the name from one constant.
-$lib = Join-Path $Root 'crates\kit\src\files.rs'
-$t = [IO.File]::ReadAllText($lib)
-$new = [regex]::Replace($t, 'pub const SUITE: &str = "[^"]*";', "pub const SUITE: &str = `"$Name`";")
-if ($new -notmatch 'pub const SUITE') { throw 'no SUITE in crates\kit' }
-[IO.File]::WriteAllText($lib, $new, (New-Object Text.UTF8Encoding($false)))
+foreach ($kit in @('crates','reelioz\crates')) {
+    $lib = Join-Path $Root "$kit\kit\src\files.rs"
+    $t = [IO.File]::ReadAllText($lib)
+    $new = [regex]::Replace($t, 'pub const SUITE: &str = "[^"]*";', "pub const SUITE: &str = `"$Name`";")
+    if ($new -notmatch 'pub const SUITE') { throw 'no SUITE in crates\kit' }
+    [IO.File]::WriteAllText($lib, $new, (New-Object Text.UTF8Encoding($false)))
+}
 
 # The name the file manager's notices carry on Linux.
 $lib = Join-Path $Root 'crates\rf-linux\src\platform.rs'

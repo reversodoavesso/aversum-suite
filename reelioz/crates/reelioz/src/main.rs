@@ -1,4 +1,4 @@
-//! Reelioz: app nativo em Rust, desenhado com o Lioz Kit (GPUI sobre Direct3D 11).
+//! Acervel: app nativo em Rust, desenhado com o Aversum Kit (GPUI sobre Direct3D 11).
 //!
 //! Um único executável: a janela, os ícones e o servidor Reelix estão nele. Não há navegador,
 //! WebView, página HTML nem porta de rede; a janela chama o servidor na memória.
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     let api = Api::new(runtime.handle().clone(), transport, key);
 
     kit::run(move |cx| {
-        kit::open("Reelioz", size(px(1240.), px(820.)), cx, |window, cx| {
+        kit::open("Acervel Mídia", size(px(1240.), px(820.)), cx, |window, cx| {
             cx.new(|cx| view::App::new(api, window, cx))
         })
         .expect("a janela abre");

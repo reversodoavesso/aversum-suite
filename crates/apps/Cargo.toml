@@ -93,12 +93,49 @@ name = "recorder"
 path = "src/bin/recorder.rs"
 required-features = ["windows-programs"]
 
+[[bin]]
+name = "skendor"
+path = "src/bin/skendor.rs"
+
+[[bin]]
+name = "cromel"
+path = "src/bin/cromel.rs"
+
+[[bin]]
+name = "glifora"
+path = "src/bin/glifora/main.rs"
+
+[[bin]]
+name = "ondel"
+path = "src/bin/ondel.rs"
+
+[[bin]]
+name = "kadrel"
+path = "src/bin/kadrel.rs"
+
+[[bin]]
+name = "plandra"
+path = "src/bin/plandra/main.rs"
+
+[[bin]]
+name = "tablen"
+path = "src/bin/tablen/main.rs"
+
+[[bin]]
+name = "ignera"
+path = "src/bin/ignera.rs"
+
 [features]
 # The programs that only Windows can run. Elsewhere: --no-default-features. `docs/systems.md`
 default = ["windows-programs"]
 windows-programs = []
 
 [dependencies]
+rf-convert.workspace = true
+calamine = "0.40.0"
+rust_xlsxwriter = "0.105.0"
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+tempfile = "3"
 lang.workspace = true
 aes-gcm = "0.11"
 anyhow.workspace = true
@@ -107,6 +144,7 @@ base64 = "0.22"
 dredgr-engine = { path = "../../vendor/dredgr-engine" }
 dirs.workspace = true
 futures.workspace = true
+notify.workspace = true
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 getrandom = "0.4"
 gpui.workspace = true
@@ -116,6 +154,7 @@ hayro-interpret = "0.10"
 # The hours of calendars from the web, each in a time zone of its own
 jiff = "1.1"
 kit = { path = "../kit" }
+creative.workspace = true
 # Torrents. Without its web server
 librqbit = { version = "9.1", default-features = false, features = ["default-tls"] }
 # The terminal's engine

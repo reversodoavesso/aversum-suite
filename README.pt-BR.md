@@ -1,15 +1,12 @@
-# Lioz
+# Aversum Suite
 
 [English](README.md)
 
-Uma suíte de aplicativos leves para Windows, com um visual só, escrita em Rust sobre GPUI. Ela tem os programas de que um PC precisa no dia a
-dia, e muitos podem tomar o lugar dos que vêm no Windows. "Lioz" é um nome provisório.
+O Aversum reúne utilitários para Windows e oito aplicativos de criação em desenvolvimento. Todos usam Rust, GPUI e o mesmo kit de interface.
 
-![A Central de aplicativos, onde os programas são abertos, instalados, removidos e atualizados](docs/preview/app-center.png)
+![Agorel Central, onde os programas são abertos, instalados, removidos e atualizados](docs/preview/app-center.png)
 
-**[Baixar o instalador](https://github.com/reversodoavesso/lioz-suite/releases/latest/download/Setup.exe)** para Windows 11 em x64, ou ver
-[todas as versões](https://github.com/reversodoavesso/lioz-suite/releases). Você escolhe quais programas instalar e quais tomam o lugar dos do Windows,
-e a Central de aplicativos traz as versões novas quando você pede.
+Para testar esta branch, compile o código seguindo as instruções abaixo. As [versões publicadas do Lioz](https://github.com/reversodoavesso/lioz-suite/releases) seguem o projeto de origem.
 
 > **Projeto no começo.** Os programas não têm certificado de fornecedor, e por isso o Windows dá um aviso ao abrir o instalador. O gerenciador de
 > arquivos move e apaga arquivos de verdade, e o Dock esconde a barra de tarefas do Windows quando você deixa. Experimente antes com algo que possa perder.
@@ -32,7 +29,8 @@ e a Central de aplicativos traz as versões novas quando você pede.
 | **Downloads** | Busca em várias fontes de uma vez, baixa arquivos e torrents para a pasta de cada categoria e compartilha os seus; dá para assistir a um filme enquanto ele chega |
 | **Enviar por perto** | Arquivos para aparelhos da mesma rede, com criptografia e sem servidor |
 | **Fontes**, **Tela de bloqueio** | Ver e instalar fontes; um relógio sobre o seu papel de parede quando o PC está parado |
-| **Central de aplicativos** | Abre, instala e remove cada um deles, e atualiza todos juntos |
+| **Criação** | Skendor Studio, Cromel Surface, Glifora Vector, Ondel Audio, Kadrel Motion, Plandra CAD, Tablen Codex e Ignera Muse. Veja o [escopo de cada editor](docs/brand-aversum.md). |
+| **Agorel Central** | Abre, instala e remove cada um deles, e atualiza todos juntos |
 
 O que eles têm em comum:
 
@@ -54,17 +52,17 @@ cargo build --release -p rf-app -p rf-elevate -p rf-shellguard -p apps
 scripts/install-suite.ps1 -Build target\release
 ```
 
-A primeira compilação demora bastante. O script copia os programas para `%LOCALAPPDATA%\Programs\Lioz` e não muda nenhuma configuração do Windows. A partir dali:
+A primeira compilação demora bastante. O script copia os programas para `%LOCALAPPDATA%\Programs\Aversum` e não muda nenhuma configuração do Windows. A partir dali:
 
-- `setup.exe` abre a Central de aplicativos, onde você escolhe o que abre no lugar dos aplicativos do Windows.
+- `setup.exe` abre a Agorel Central, onde você escolhe o que abre no lugar dos aplicativos do Windows.
 - `setup.exe on` faz isso com todos, e `setup.exe off` devolve o lugar ao Windows. Para links e tipos de arquivo, ele só oferece os nossos: o padrão é
   você que escolhe nas Configurações do Windows.
-- "Desinstalar tudo", na Central, remove os programas e mantém os seus arquivos e ajustes.
+- "Desinstalar tudo", na Agorel Central, remove os programas e mantém os seus arquivos e ajustes.
 
 Dez dos programas, e o servidor para agentes, também compilam e funcionam no Linux, com `cargo build --release -p apps --no-default-features`. Só foram experimentados no X11, por testes
 automáticos: [docs/systems.md](docs/systems.md).
 
-## Reelioz
+## Acervel Mídia
 
 [reelioz/](reelioz) é uma derivação do [Reelix](https://github.com/demonzoned/Reelix) com o nosso visual: filmes, séries, livros e música numa só biblioteca. Tem
 licença própria, GPL-3.0-or-later, e não faz parte do que a suíte instala: quem busca, baixa e compartilha é o Downloads. O código fica aqui para quem quiser
@@ -88,8 +86,8 @@ A lista completa está em [docs/shell-roadmap.md](docs/shell-roadmap.md).
 
 ## Licença e créditos
 
-O Lioz está sob a [licença MIT](LICENSE). Ele começou como uma derivação do [rustyfiles](https://github.com/gelenmedya/rustyfiles), de Özer Güzel,
-também MIT: o gerenciador de arquivos e boa parte do que conversa com o Windows vêm de lá. O Lioz é um projeto separado, e os problemas dele devem ser
+O Aversum está sob a [licença MIT](LICENSE). Ele começou como uma derivação do [rustyfiles](https://github.com/gelenmedya/rustyfiles), de Özer Güzel,
+também MIT: o gerenciador de arquivos e boa parte do que conversa com o Windows vêm de lá. O Aversum é um projeto separado, e os problemas dele devem ser
 relatados aqui.
 
 A pasta `reelioz` está sob a [GPL, versão 3 ou posterior](reelioz/LICENSE), e nenhum programa da suíte é ligado a ela.

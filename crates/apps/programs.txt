@@ -21,7 +21,15 @@ camera | {} Camera.exe | {} Câmera | camera | Câmera
 settings | {} Settings.exe | {} Ajustes | sliders-horizontal | Ajustes
 lock | {}.scr | {} Lock | lock | -
 notes | {} Notes.exe | {} Notas | file-pen | Notas
-setup | setup.exe | {} Central | layout-grid | Central de aplicativos
+setup | setup.exe | Agorel Central | layout-grid | Agorel Central
 tasks | {} Tasks.exe | {} Tarefas | activity | Tarefas
 terminal | {} Terminal.exe | {} Terminal | terminal | Terminal
 viewer | {} Images.exe | {} Imagens | image | Imagens
+skendor | Skendor.exe | Skendor Studio | layers | Skendor Studio
+cromel | Cromel.exe | Cromel Surface | palette | Cromel Surface
+glifora | Glifora.exe | Glifora Vector | pen-tool | Glifora Vector
+ondel | Ondel.exe | Ondel Audio | music | Ondel Audio
+kadrel | Kadrel.exe | Kadrel Motion | film | Kadrel Motion
+plandra | Plandra.exe | Plandra CAD | ruler | Plandra CAD
+tablen | Tablen.exe | Tablen Codex | book-open | Tablen Codex
+ignera | Ignera.exe | Ignera Muse | sparkles | Ignera Muse

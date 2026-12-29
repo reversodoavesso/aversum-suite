@@ -429,7 +429,7 @@ fn folder(media: Media) -> Form {
         Media::Radio => ("Pasta de podcasts", "/radio/rootfolders", "kind", Some("radio")),
     };
     let form = Form::new(title, Method::POST, path)
-        .intro("O Reelioz guarda aqui os arquivos importados, uma pasta por item.")
+        .intro("O Acervel guarda aqui os arquivos importados, uma pasta por item.")
         .fields([place])
         .submit("Adicionar", "Pasta adicionada.");
     match kind {
@@ -735,7 +735,7 @@ pub async fn settings(api: &Api, which: Settings) -> ApiResult<Form> {
                 number("minimum_free_space_mb", "Espaço livre mínimo (MB)"),
                 on("delete_empty_folders", "Apagar pastas vazias"),
                 on("create_empty_folders", "Criar a pasta ao adicionar um item"),
-                on("unmonitor_deleted", "Parar de monitorar o que foi apagado fora do Reelioz"),
+                on("unmonitor_deleted", "Parar de monitorar o que foi apagado fora do Acervel"),
                 on("import_extra_files", "Importar legendas e outros arquivos junto"),
                 field("extra_file_extensions", "Extensões importadas junto", Kind::List).help("Exemplo: srt, nfo"),
                 field(

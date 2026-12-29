@@ -1417,7 +1417,7 @@ fn folder_row(row: Row, kind: &str, accessible: bool, path: String) -> Row {
     row.tool(
         IconName::Trash,
         "Remover",
-        Action::Call(Call::delete(path, "Tirar esta pasta do Reelioz? Os arquivos continuam no disco.", "Pasta removida.")),
+        Action::Call(Call::delete(path, "Tirar esta pasta do Acervel? Os arquivos continuam no disco.", "Pasta removida.")),
     )
 }
 
@@ -1455,7 +1455,7 @@ async fn folders(api: &Api) -> ApiResult<Content> {
     Ok(content.empty(
         IconName::FolderPlus,
         "Nenhuma pasta raiz",
-        "Escolha acima onde o Reelioz guarda cada tipo de mídia.",
+        "Escolha acima onde o Acervel guarda cada tipo de mídia.",
     ))
 }
 
@@ -1633,7 +1633,7 @@ async fn backups(api: &Api) -> ApiResult<Content> {
     if let Some(p) = b.pending_restore {
         rows.push(
             Row::new(IconName::RotateCcw, format!("Restauração preparada: {}", p.source))
-                .detail("Feche e abra o Reelioz para concluir.")
+                .detail("Feche e abra o Acervel para concluir.")
                 .badge("Pendente", Tone::Warning)
                 .tool(
                     IconName::X,
@@ -1690,17 +1690,17 @@ async fn about(api: &Api) -> ApiResult<Content> {
     let s: SystemStatus = api.get("/system/status").await?;
     let line = |a: &str, b: String| (a.to_owned(), b);
     let card = Card {
-        title: "Reelioz".into(),
+        title: "Acervel Mídia".into(),
         badge: None,
         lines: vec![
             line("Versão", s.version),
-            line("Interface", "Lioz Kit (GPUI, Direct3D 11)".into()),
+            line("Interface", "Aversum Kit (GPUI, Direct3D 11)".into()),
             line("Servidor", api.describe()),
             line("Sistema", format!("{} {}", s.os, s.arch)),
             line("Dados", s.data_dir.unwrap_or_default()),
             line("Baseado em", "Reelix, de Mark Van Hare e colaboradores".into()),
             line("Código-fonte", format!("github.com/reversodoavesso/lioz-suite, pasta reelioz, marca v{}", option_env!("SUITE_VERSION").unwrap_or_default())),
-            line("Licença", "GPL-3.0-or-later; Lioz Kit e rf-ui sob MIT; ícones Lucide sob ISC".into()),
+            line("Licença", "GPL-3.0-or-later; Aversum Kit e rf-ui sob MIT; ícones Lucide sob ISC".into()),
         ],
     };
     Ok(Content { cards: vec![card], ..Content::default() }.tool(IconName::LogOut, "Sair da conta", Action::Logout))

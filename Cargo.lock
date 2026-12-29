@@ -280,6 +280,8 @@ dependencies = [
  "anyhow",
  "argon2",
  "base64 0.22.1",
+ "calamine",
+ "creative",
  "dirs",
  "dredgr-engine",
  "embed-resource",
@@ -293,17 +295,22 @@ dependencies = [
  "lang",
  "librio",
  "librqbit",
+ "notify",
  "percent-encoding",
+ "resvg 0.46.0",
+ "rf-convert",
  "rf-core",
  "rf-nearby",
  "rf-player",
  "rf-win",
  "ring",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "suite",
  "system",
+ "tempfile",
  "tokio",
  "ureq",
  "url",
@@ -1711,6 +1718,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "creative"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

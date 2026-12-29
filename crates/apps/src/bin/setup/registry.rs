@@ -106,7 +106,7 @@ fn tell_saver(active: bool, timeout: u32) {
 
 /// Windows shows a notice only for a program that it knows by a name: the program, the key and the name.
 fn notices() -> [(&'static str, String, &'static str); 3] {
-    [("planner", apps::plan::app_id(), t!("Calendário")), ("downloads", apps::downloads_app_id(), t!("Downloads")), ("setup", apps::updates::app_id(), t!("Central de aplicativos"))]
+    [("planner", apps::plan::app_id(), t!("Calendário")), ("downloads", apps::downloads_app_id(), t!("Downloads")), ("setup", apps::updates::app_id(), t!("Agorel Central"))]
         .map(|(id, known, name)| (id, format!(r"{CLASSES}\AppUserModelId\{known}"), name))
 }
 

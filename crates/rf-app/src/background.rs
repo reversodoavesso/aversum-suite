@@ -33,7 +33,7 @@ pub fn quitting() -> bool {
 
 fn labels() -> rf_win::tray::Labels {
     rf_win::tray::Labels {
-        tooltip: "Lioz Files".into(),
+        tooltip: "Aversum Files".into(),
         open: t!("suitefiles'ı aç").into(),
         new_window: t!("Yeni pencere").into(),
         settings: t!("Ayarlar").into(),

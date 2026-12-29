@@ -15,13 +15,13 @@ BEGIN
   BEGIN
     BLOCK "041604B0"
     BEGIN
-      VALUE "FileDescription", "Lioz Files"
+      VALUE "FileDescription", "Aversum Files"
       VALUE "CompanyName", ""
-      VALUE "ProductName", "Lioz Files"
+      VALUE "ProductName", "Aversum Files"
       VALUE "FileVersion", "0.1.0"
       VALUE "ProductVersion", "0.1.0"
-      VALUE "OriginalFilename", "Lioz.exe"
-      VALUE "InternalName", "Lioz Files"
+      VALUE "OriginalFilename", "Aversum.exe"
+      VALUE "InternalName", "Aversum Files"
     END
   END
   BLOCK "VarFileInfo"

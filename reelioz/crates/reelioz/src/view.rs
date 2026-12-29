@@ -1259,7 +1259,7 @@ impl App {
                     .items_center()
                     .justify_center()
                     .gap(space::MD)
-                    .child(div().h(px(140.)).child(empty_state(IconName::TriangleAlert, "O Reelioz não abriu", message, cx)))
+                    .child(div().h(px(140.)).child(empty_state(IconName::TriangleAlert, "O Acervel não abriu", message, cx)))
                     .child(
                         Button::new("again", "Tentar de novo")
                             .icon(IconName::RefreshCw)
@@ -1326,7 +1326,7 @@ impl Render for App {
             self.welcome(cx)
         };
         let overlay = self.overlay(cx);
-        let bar = typography::BODY.apply(div()).text_color(p.text_muted).child("Reelioz");
+        let bar = typography::BODY.apply(div()).text_color(p.text_muted).child("Acervel Mídia");
         div()
             .id("app")
             .relative()

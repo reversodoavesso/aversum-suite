@@ -421,7 +421,7 @@ impl Setup {
 
 impl Part for Setup {
     type Act = Act;
-    const INFO: Info = Info::app("setup", m!("Central de aplicativos"), IconName::LayoutGrid, Group::System, 860., 700.)
+    const INFO: Info = Info::app("setup", m!("Agorel Central"), IconName::LayoutGrid, Group::System, 860., 700.)
         .step("4.21", "registry, zstd, signed versions and Windows' PackageManager")
         .commands(&[
             Command::change("preset", "Chooses all the programs (0), the essential ones (1) or none (2)").with("1"),
@@ -476,7 +476,7 @@ impl Part for Setup {
     }
 
     fn title(&self, _: &gpui::App) -> SharedString {
-        if self.opened_central { t!("Central de aplicativos").into() } else { t!("Assistente de instalação").into() }
+        if self.opened_central { t!("Agorel Central").into() } else { t!("Assistente de instalação").into() }
     }
 
     /// A copy that stops in the middle leaves a mess: the window waits for it.

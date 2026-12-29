@@ -1,4 +1,4 @@
-//! Dá ao programa o ícone e o nome que o Windows mostra. O ícone é feito por `scripts/icons.ps1` da suíte Lioz.
+//! Dá ao programa o ícone e o nome que o Windows mostra. O ícone é feito por `scripts/icons.ps1` da suíte Aversum.
 
 #[cfg(windows)]
 fn main() {
@@ -17,7 +17,8 @@ fn main() {
     let numbers = version.split('.').chain(["0"]).collect::<Vec<_>>().join(",");
     let script = out.join("reelioz.rc");
     let rc = format!(
-        r#"1 ICON "reelioz.ico"
+        r#"#pragma code_page(65001)
+1 ICON "reelioz.ico"
 1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}
@@ -28,8 +29,8 @@ BEGIN
   BEGIN
     BLOCK "041604B0"
     BEGIN
-      VALUE "FileDescription", "Reelioz"
-      VALUE "ProductName", "Reelioz"
+      VALUE "FileDescription", "Acervel Mídia"
+      VALUE "ProductName", "Acervel Mídia"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
     END

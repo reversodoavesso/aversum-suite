@@ -524,7 +524,7 @@ fn install(source: &Source, root: &Path, plan: &Plan, told: &Told) -> Result<Vec
     // Those that are there to be put and are not here already. One that is only installed stays as it is.
     let files = needed(source, root, &plan.install);
     let whole = files.iter().filter_map(|(f, _)| source.file_size(f)).sum::<u64>().max(1) as f32;
-    let name = |file: &str| catalog::items().find(|i| catalog::files(i.id).iter().any(|(f, _)| f == file)).map_or(t!("Central de aplicativos"), |i| lang::say(i.name));
+    let name = |file: &str| catalog::items().find(|i| catalog::files(i.id).iter().any(|(f, _)| f == file)).map_or(t!("Agorel Central"), |i| lang::say(i.name));
     let mut came = 0;
     fs::write(root.join(UNSETTLED), "")?;
     may_stop(told, true);

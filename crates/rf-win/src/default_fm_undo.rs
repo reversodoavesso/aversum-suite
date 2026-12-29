@@ -90,7 +90,7 @@ pub fn verb_command(classes_root: &str, verb: &str) -> Option<String> {
 /// Whether a command starts this program, under its present file name or an earlier one.
 pub fn is_ours(command: &str) -> bool {
     let command = command.to_lowercase();
-    command.contains("suitefiles") || command.contains(FIRST_NAME) || command.contains(r"\lioz.exe")
+    command.contains("suitefiles") || command.contains(FIRST_NAME) || command.contains(r"\aversum.exe")
 }
 
 pub fn ours(classes_root: &str, verb: &str) -> bool {

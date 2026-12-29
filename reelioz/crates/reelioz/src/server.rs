@@ -38,7 +38,7 @@ fn lock(dir: &Path) -> Result<File, String> {
     let file = File::create(dir.join("desktop.lock")).map_err(|e| e.to_string())?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err("o Reelioz já está aberto com esta pasta de dados".into()),
+        Err(TryLockError::WouldBlock) => Err("o Acervel já está aberto com esta pasta de dados".into()),
         Err(TryLockError::Error(e)) => Err(e.to_string()),
     }
 }

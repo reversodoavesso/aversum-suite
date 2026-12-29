@@ -6,7 +6,7 @@ use std::{
 };
 
 /// The suite's name, in folder names. `scripts/brand.ps1` changes it.
-pub const SUITE: &str = "Lioz";
+pub const SUITE: &str = "Aversum";
 
 /// The folder for settings and state. `SUITE_DATA_DIR` names another one, for tests.
 pub fn data_dir() -> PathBuf {

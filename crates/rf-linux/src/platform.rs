@@ -5783,7 +5783,7 @@ pub mod toast_post {
     use std::time::Duration;
 
     /// Our file manager, as its notices name it: the id it is known by is older than our name.
-    pub(crate) const FILES: &str = "Lioz Files";
+    pub(crate) const FILES: &str = "Aversum Files";
     /// How long `show` waits to hear whether the notice is there.
     const ANSWER: Duration = Duration::from_secs(1);
 

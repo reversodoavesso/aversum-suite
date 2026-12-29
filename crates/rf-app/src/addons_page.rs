@@ -1343,7 +1343,7 @@ pub(crate) fn pill(p: &Palette, icon: Option<L>, text: impl Into<SharedString>, 
 /// The maker's badge: "suitefiles" (accent) or "Community · author" (neutral).
 pub(crate) fn maker_badge(p: &Palette, maker: addons::Maker, author: Option<&str>) -> AnyElement {
     match maker {
-        addons::Maker::Suitefiles => pill(p, Some(L::BadgeCheck), "Lioz", true),
+        addons::Maker::Suitefiles => pill(p, Some(L::BadgeCheck), "Aversum", true),
         addons::Maker::Community => {
             let who = author.map(str::trim).filter(|a| !a.is_empty());
             let text = match who {

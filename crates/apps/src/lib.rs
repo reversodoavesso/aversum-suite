@@ -10,6 +10,8 @@ pub use kit::files::{SUITE, data_dir, write_whole};
 #[cfg(windows)]
 pub mod bluetooth_list;
 pub mod calc;
+pub mod canvas2d;
+pub mod creative;
 pub mod dock;
 pub mod folder;
 pub mod ics;
