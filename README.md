@@ -6,7 +6,9 @@ Aversum brings together Windows utilities and eight creative apps in development
 
 ![Agorel Central, where the programs are opened, installed, removed and updated](docs/preview/app-center.png)
 
-To try this branch, build from source using the instructions below. The [Lioz releases](https://github.com/reversodoavesso/lioz-suite/releases) track the upstream project.
+**[Download the installer](https://github.com/reversodoavesso/aversum-suite/releases/latest/download/Setup.exe)** for Windows 11 on x64, or see
+[every version](https://github.com/reversodoavesso/aversum-suite/releases). You choose which programs to install and which of them take the place of
+Windows' own, and Agorel Central brings new versions when you ask for them.
 
 > **Early days.** The programs have no publisher certificate, so Windows warns about the installer when you open it. The file manager moves and
 > deletes real files, and the dock hides Windows' taskbar when you let it. Try both on something you can lose first.

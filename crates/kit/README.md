@@ -1,4 +1,4 @@
-# Lioz Kit
+# Aversum Kit
 
 The shared look and controls for every app in the suite. Built in Rust on GPUI, which draws on the
 graphics card through Direct3D 11. `docs/dev-kit.md` has the plan for new apps, agents and other graphics APIs.

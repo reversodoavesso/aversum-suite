@@ -1,6 +1,6 @@
 # Making a suitefiles add-on
 
-> This describes a part of the file manager that Lioz inherited and keeps switched off. The look of the suite is chosen once, in its settings.
+> This describes a part of the file manager that Aversum inherited and keeps switched off. The look of the suite is chosen once, in its settings.
 
 An add-on is a program of its own that suitefiles lists in **Settings › Add-ons**, installs with one click, starts, updates and
 removes. It is never code loaded into suitefiles: it runs as its own process, from its own folder, with the user's rights. This page

@@ -1,6 +1,6 @@
 # Theme folders
 
-> This describes a part of the file manager that Lioz inherited and keeps switched off. The look of the suite is chosen once, in its settings.
+> This describes a part of the file manager that Aversum inherited and keeps switched off. The look of the suite is chosen once, in its settings.
 
 A theme folder can change the interface font, text size, colours and icons of folders and files. Pick one in
 Settings › Appearance › Theme folder; "Open the themes folder" there shows where they live

@@ -52,7 +52,7 @@ cargo build --release -p apps --no-default-features
 
 ## Agents on Linux
 
-There is no settings program there, so the user writes the switches in `agents.json`, in the suite's folder: `~/.config/Lioz/agents.json`, or
+There is no settings program there, so the user writes the switches in `agents.json`, in the suite's folder: `~/.config/Aversum/agents.json`, or
 the one that `XDG_CONFIG_HOME` or `SUITE_DATA_DIR` leads to. A refusal names the file in full. Only the user edits it, never an agent.
 
 ```json

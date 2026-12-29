@@ -1,6 +1,6 @@
 # New versions
 
-The setup is also the window of the programs, "Central de aplicativos": it opens, installs and removes them, and brings new versions. The
+The setup is also the window of the programs, "Agorel Central": it opens, installs and removes them, and brings new versions. The
 wizard is what it shows on a PC without the suite, and for what takes the place of Windows.
 
 ## What a version is
@@ -33,7 +33,7 @@ sees the key. Download its programs, check them against `SHA256SUMS`, and pack t
 ```
 scripts/build-release.ps1
 scripts/release-suite.ps1 -Notes notes.txt -Key D:\keys\suite.txt
-gh release create v0.2.0 (Get-ChildItem dist\release).FullName --title "Lioz 0.2.0" --notes-file notes.txt
+gh release create v0.2.2 (Get-ChildItem dist\release).FullName --title "Aversum 0.2.2" --notes-file notes.txt
 ```
 
 The first builds in `target/publish`, with no path of this PC left in the programs. The second writes `dist/release`, with `Setup.exe` for new PCs,
@@ -48,7 +48,7 @@ fails when it does not fit `Cargo.lock`.
 
 `setup.exe key D:\keys\suite.txt` makes the key, once. The secret half stays out of the repository, with a copy somewhere safe: suites that
 trust it take nothing signed by another. The public half and the address, the releases of
-`reversodoavesso/lioz-suite`, are in `crates/apps/release.txt`.
+`reversodoavesso/aversum-suite`, are in `crates/apps/release.txt`.
 
 ## Trying it
 

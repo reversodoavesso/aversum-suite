@@ -1,6 +1,6 @@
-# Working on Lioz
+# Working on Aversum
 
-Lioz is an internal name for now. It is our own suite of light Windows apps with one shared look, built on
+Aversum is our own suite of light Windows apps and creative tools with one shared look, built on
 a fork of an MIT-licensed file manager. Credits are in `crates/kit/README.md`, `LICENSE` and
 `THIRD-PARTY-NOTICES.md`: keep them.
 
@@ -32,8 +32,9 @@ a fork of an MIT-licensed file manager. Credits are in `crates/kit/README.md`, `
 | `crates/suite` | What every app does besides its look: actions with a risk, background work, one instance, its window, the door for agents |
 | `crates/xtask` | `cargo xtask new-app`, `doctor` and `check` |
 | `crates/parts` | What is still to be built, one skeleton each. Not installed |
-| `crates/apps` | Dock with launcher, quick settings and tiling; settings, task manager, administration, calculator, lock screen, notes, text editor, clock, calendar, camera, drawing, sending to nearby devices, downloads and torrents, video and music player, PDF reader, sound recorder, fonts, the server for agents, image viewer and editor, terminal, setup; the browser |
-| `reelioz` | A program beside the suite, a fork under the GPL and a workspace of its own: `FORK_NOTES.md`. No code goes from it to the suite. What only one PC has stays in `reelioz/local`, out of git. Its About page names the original. Kept as source: neither the App Center nor a version of the suite brings it. A new library of it goes into `reelioz/LIBRARIES.txt` by `cargo xtask licences` |
+| `crates/creative` | Shared document engine, asset library, handoffs and editing engines for the eight Aversum Creative apps |
+| `crates/apps` | Dock with launcher, quick settings and tiling; settings, task manager, administration, calculator, lock screen, notes, text editor, clock, calendar, camera, drawing, sending to nearby devices, downloads and torrents, video and music player, PDF reader, sound recorder, fonts, the server for agents, image viewer and editor, terminal, setup (Agorel Central), the browser (Rumo), and the eight creative apps (Skendor, Cromel, Glifora, Ondel, Kadrel, Plandra, Tablen, Ignera) |
+| `reelioz` | Acervel Mídia: a program beside the suite, a fork under the GPL and a workspace of its own: `FORK_NOTES.md`. No code goes from it to the suite. What only one PC has stays in `reelioz/local`, out of git. Its About page names the original. Kept as source: neither Agorel Central nor a version of the suite brings it. A new library of it goes into `reelioz/LIBRARIES.txt` by `cargo xtask licences` |
 | `vendor/rio` | The terminal's engine, a trimmed fork. `VENDORED.md` lists the changes and its tests |
 | `vendor/dredgr-engine` | What reads the definitions of sources for the search of Downloads, a trimmed copy with no network of its own: `VENDORED.md` |
 | `crates/rf-app` | The file manager's interface |
