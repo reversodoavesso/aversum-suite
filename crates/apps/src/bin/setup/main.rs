@@ -63,13 +63,52 @@ fn order(args: &[String]) -> Result<()> {
         // Silent background download and apply of a newer signed release.
         ["auto-update"] => check_update(true)?,
         ["pack", build, to] | ["pack", build, to, _] => {
-            let bytes = pack::write(Path::new(build), Path::new(to), &notes(args.get(3))?, secret()?.as_deref()).context("the setup was not written")?;
+            let bytes = pack::write(Path::new(build), Path::new(to), &notes(args.get(3).map(String::as_str))?, secret()?.as_deref()).context("the setup was not written")?;
             println!("{to}: {} MB", bytes >> 20);
         }
-        ["release", build, to] | ["release", build, to, _] => {
+        ["release", build, to, ref rest @ ..] => {
+            let mut notes_file: Option<&str> = None;
+            let mut reuse_dir: Option<&Path> = None;
+            let mut base_url: Option<&str> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--reuse" => {
+                        let value = rest.get(i + 1).ok_or_else(|| anyhow::anyhow!("--reuse needs a folder"))?;
+                        reuse_dir = Some(Path::new(value));
+                        i += 2;
+                    }
+                    "--base-url" => {
+                        let value = rest.get(i + 1).ok_or_else(|| anyhow::anyhow!("--base-url needs an https:// URL"))?;
+                        base_url = Some(value);
+                        i += 2;
+                    }
+                    other if other.starts_with("--") => bail!("unknown flag for release: {other}"),
+                    other if notes_file.is_none() => {
+                        notes_file = Some(other);
+                        i += 1;
+                    }
+                    other => bail!("unexpected argument for release: {other}"),
+                }
+            }
             let secret = secret()?;
-            let bytes = pack::release(Path::new(build), Path::new(to), &notes(args.get(3))?, secret.as_deref()).context("the version was not written")?;
-            println!("{to}: {} {}, {} MB, {}", apps::SUITE, apps::updates::VERSION, bytes >> 20, if secret.is_some() { "signed" } else { "not signed: only a folder of the user may offer it" });
+            let notes_text = notes(notes_file)?;
+            let stats = pack::release_with(
+                Path::new(build),
+                Path::new(to),
+                pack::ReleaseOptions { notes: &notes_text, secret: secret.as_deref(), reuse: reuse_dir, base_url },
+            )
+            .context("the version was not written")?;
+            println!(
+                "{to}: {} {}, {} MB ({} packed, {} cached, {} linked), {}",
+                apps::SUITE,
+                apps::updates::VERSION,
+                stats.packed_bytes >> 20,
+                stats.packed_count,
+                stats.reused_cache,
+                stats.linked_base,
+                if secret.is_some() { "signed" } else { "not signed: only a folder of the user may offer it" }
+            );
         }
         ["key", to] => {
             let (secret, public) = apps::updates::new_key().map_err(anyhow::Error::msg)?;
@@ -78,7 +117,7 @@ fn order(args: &[String]) -> Result<()> {
             std::io::Write::write_all(&mut file, secret.as_bytes())?;
             println!("{to} holds the secret half: keep a copy away from this PC and out of the repository.\nFor crates/apps/release.txt: key | {public}");
         }
-        _ => bail!("say `updates`, `on`, `off`, `shell on`, `shell off`, `check-update`, `auto-update`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes]` or `key <file>`"),
+        _ => bail!("say `updates`, `on`, `off`, `shell on`, `shell off`, `check-update`, `auto-update`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes] [--reuse <dir>] [--base-url <url>]` or `key <file>`"),
     }
     println!("done");
     Ok(())
@@ -91,8 +130,8 @@ fn secret() -> Result<Option<String>> {
 }
 
 /// What is new, from a file.
-fn notes(file: Option<&String>) -> Result<String> {
-    file.map_or(Ok(String::new()), |f| std::fs::read_to_string(f).with_context(|| f.clone()))
+fn notes(file: Option<&str>) -> Result<String> {
+    file.map_or(Ok(String::new()), |f| std::fs::read_to_string(f).with_context(|| f.to_owned()))
 }
 
 /// Checks the configured release source silently and optionally downloads & applies a newer signed version.

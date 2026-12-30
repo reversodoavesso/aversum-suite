@@ -35,6 +35,7 @@ const TEXTS: [&str; 12] = [".txt", ".log", ".md", ".ini", ".cfg", ".conf", ".csv
 const FILMS: [&str; 13] = [".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".mpg", ".mpeg", ".ts", ".m2ts", ".mts", ".3gp"];
 const SONGS: [&str; 8] = [".mp3", ".wav", ".m4a", ".aac", ".flac", ".wma", ".ogg", ".opus"];
 const PAPERS: [&str; 1] = [".pdf"];
+const DOCS: [&str; 7] = [".md", ".markdown", ".epub", ".docx", ".odt", ".rtf", ".cbz"];
 const FONTS: [&str; 4] = [".ttf", ".otf", ".ttc", ".otc"];
 const CALENDARS: [&str; 1] = [".ics"];
 const TORRENTS: [&str; 1] = [".torrent"];
@@ -63,7 +64,7 @@ fn app_reg(id: &str) -> Option<AppReg> {
         "viewer" => AppReg { suffix: "Images", name: m!("Imagens"), about: m!("Vê e edita fotos") },
         "editor" => AppReg { suffix: "Editor", name: m!("Editor de texto"), about: m!("Textos simples e código") },
         "player" => AppReg { suffix: "Player", name: m!("Vídeo e música"), about: m!("Toca filmes e músicas, com legendas") },
-        "pdf" => AppReg { suffix: "PDF", name: m!("Leitor de PDF"), about: m!("Lê, busca, copia e imprime") },
+        "pdf" => AppReg { suffix: "PDF", name: m!("Documentos"), about: m!("PDF, Markdown, EPUB, Word, planilhas, slides e quadrinhos") },
         "fonts" => AppReg { suffix: "Fonts", name: m!("Fontes"), about: m!("Vê, instala e remove letras") },
         "planner" => AppReg { suffix: "Planner", name: m!("Calendário"), about: m!("Compromissos e agendas da internet") },
         "draw" => AppReg { suffix: "Draw", name: m!("Desenho"), about: m!("Lápis, formas e texto sobre um papel ou uma imagem") },
@@ -337,7 +338,7 @@ fn kinds(id: &str) -> &'static [(&'static str, &'static str, &'static [&'static 
         "viewer" => &[("Image", m!("Imagem"), &IMAGES)],
         "editor" => &[("Text", m!("Texto"), &TEXTS)],
         "player" => &[("Film", m!("Vídeo"), &FILMS), ("Song", m!("Música"), &SONGS)],
-        "pdf" => &[("Paper", "PDF", &PAPERS)],
+        "pdf" => &[("Paper", "PDF", &PAPERS), ("Document", m!("Documento"), &DOCS)],
         "fonts" => &[("Font", m!("Fonte"), &FONTS)],
         "planner" => &[("Calendar", m!("Calendário"), &CALENDARS)],
         "draw" => &[("Draw", m!("Desenho"), &DRAW_IMAGES)],
@@ -731,6 +732,10 @@ mod tests {
         // UserChoice status reading in sandbox.
         assert_eq!(default_status("pdf"), Some(rf_win::control::defaults::Status::Pending));
         write(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoiceLatest\ProgId", "ProgId", &progid("Paper")).unwrap();
+        assert_eq!(default_status("pdf"), Some(rf_win::control::defaults::Status::Partial));
+        for ext in DOCS {
+            write(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}\UserChoiceLatest\ProgId"), "ProgId", &progid("Document")).unwrap();
+        }
         assert_eq!(default_status("pdf"), Some(rf_win::control::defaults::Status::Active));
         assert_eq!(default_status("draw"), None);
 

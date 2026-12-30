@@ -61,7 +61,7 @@ pub const GROUPS: [Group; 6] = [
     ] },
     Group { name: m!("Documentos"), items: &[
         item("editor", IconName::FileText, m!("Editor de texto"), m!("Textos simples e código")).takes(m!("Aparece como opção para textos")).essential(),
-        item("pdf", IconName::BookOpen, m!("Leitor de PDF"), m!("Lê, busca, copia e imprime")).takes(m!("Aparece como opção para PDF")).essential(),
+        item("pdf", IconName::BookOpen, m!("Documentos"), m!("PDF, Markdown, EPUB, Word, planilhas, slides e quadrinhos")).takes(m!("Aparece como opção para PDF, Markdown, EPUB e documentos")).essential(),
         item("notes", IconName::FilePen, m!("Notas"), m!("Anotações que se guardam sozinhas")),
         item("planner", IconName::CalendarDays, m!("Calendário"), m!("Compromissos e agendas da internet")).takes(m!("Aparece como opção para arquivos de agenda")),
         item("fonts", IconName::Type, m!("Fontes"), m!("Vê, instala e remove letras")).takes(m!("Aparece como opção para fontes")),

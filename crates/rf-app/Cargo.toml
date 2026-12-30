@@ -26,6 +26,7 @@ rf-settings.workspace = true
 rf-ui.workspace = true
 kit = { path = "../kit" }
 suite = { path = "../suite" }
+docs.workspace = true
 lang.workspace = true
 # the Open/Save dialog request types (the DLL itself is a separate build output)
 rf-dialog = { path = "../rf-dialog" }

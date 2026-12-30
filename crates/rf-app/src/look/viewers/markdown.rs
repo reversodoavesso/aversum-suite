@@ -1,9 +1,9 @@
 //! Markdown, rendered (headings, lists, code, links, tables) instead of the raw text the text
 //! viewer would show. Very large files: the first 2 MB.
 
+use std::sync::Arc;
 use gpui::*;
 use rf_ui::text::Markdown;
-use super::document::DocView;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
 use crate::t;
@@ -13,7 +13,152 @@ const READ_MAX: usize = 2 << 20;
 
 #[derive(Default)]
 pub struct MarkdownViewer {
-    view: Option<Entity<DocView>>,
+    view: Option<AnyView>,
+}
+
+/// Checks whether a parsed `docs::RichDocument` contains Mermaid diagrams or LaTeX math that
+/// benefit from `docs`'s native SVG rasterizer.
+fn has_rich_visuals(doc: &docs::RichDocument) -> bool {
+    doc.blocks.iter().any(|b| match b {
+        docs::DocBlock::Mermaid { .. } | docs::DocBlock::MathBlock { .. } => true,
+        docs::DocBlock::Paragraph(ins) | docs::DocBlock::Heading { inlines: ins, .. } => ins.iter().any(|i| matches!(i, docs::Inline::Math(_))),
+        _ => false,
+    })
+}
+
+/// DirectLook Markdown pane: reads, parses, and rasterizes Mermaid/LaTeX visuals entirely off the UI thread.
+enum MarkdownState {
+    Loading,
+    Failed(String),
+    Plain(Markdown),
+    Rich {
+        doc: docs::RichDocument,
+        rendered: std::collections::HashMap<usize, Result<(Arc<RenderImage>, f32, f32), String>>,
+    },
+}
+
+struct MarkdownPane {
+    state: MarkdownState,
+    dark: bool,
+}
+
+impl MarkdownPane {
+    fn new(path: std::path::PathBuf, is_notebook: bool, dark: bool, cx: &mut Context<Self>) -> Self {
+        let task = cx.background_spawn(async move {
+            let source = if is_notebook {
+                notebook(&std::fs::read(&path).map_err(|e| e.to_string())?)?
+            } else {
+                read(&path).map_err(|e| e.to_string())?
+            };
+            let rich = docs::markdown::parse_markdown(&source);
+            if has_rich_visuals(&rich) {
+                let m_theme = docs::mermaid::MermaidTheme::for_mode(dark);
+                let fg = if dark { "#ECEFF4" } else { "#18191D" };
+                let mut visuals = Vec::new();
+                for (idx, block) in rich.blocks.iter().enumerate() {
+                    let svg = match block {
+                        docs::DocBlock::Mermaid { code } => Some(docs::mermaid::render_svg(code, &m_theme)),
+                        docs::DocBlock::MathBlock { tex } => Some(docs::math::render_math_svg(tex, true, fg, 16.)),
+                        _ => None,
+                    };
+                    if let Some(svg_res) = svg {
+                        let raster = svg_res.and_then(|s| docs::svg_render::render_svg_bgra(&s, 1.5, Some(1600)));
+                        visuals.push((idx, raster));
+                    }
+                }
+                Ok(Ok((rich, visuals)))
+            } else {
+                Ok(Err(parse(&source)))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome: Result<Result<(docs::RichDocument, Vec<(usize, Result<docs::RasterImage, String>)>), Markdown>, String> = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.state = match outcome {
+                    Err(e) => MarkdownState::Failed(e),
+                    Ok(Err(plain)) => MarkdownState::Plain(plain),
+                    Ok(Ok((doc, visuals))) => {
+                        let mut rendered = std::collections::HashMap::with_capacity(visuals.len());
+                        for (idx, res) in visuals {
+                            let converted = res.and_then(|r| {
+                                let (w, h) = (r.width as f32 / 1.5, r.height as f32 / 1.5);
+                                let rgba = image::RgbaImage::from_raw(r.width, r.height, r.bgra).ok_or_else(|| "image conversion failed".to_owned())?;
+                                let image = Arc::new(RenderImage::new(vec![image::Frame::new(rgba)]));
+                                Ok((image, w, h))
+                            });
+                            rendered.insert(idx, converted);
+                        }
+                        MarkdownState::Rich { doc, rendered }
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        Self { state: MarkdownState::Loading, dark }
+    }
+}
+
+impl Render for MarkdownPane {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = crate::theme::Palette::for_window(window);
+        match &self.state {
+            MarkdownState::Loading => div().size_full().p_6().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")).into_any_element(),
+            MarkdownState::Failed(e) => div().size_full().p_4().text_color(p.danger).child(crate::i18n::td(e)).into_any_element(),
+            MarkdownState::Plain(doc) => {
+                let page = div().id("dl-doc-scroll").size_full().overflow_y_scroll().bg(p.content_bg).text_color(p.text).px_8().py_6();
+                doc.in_pane(page, window).into_any_element()
+            }
+            MarkdownState::Rich { doc, rendered } => {
+                let mut col = div().flex().flex_col().w_full().gap_3().px_8().py_6().text_color(p.text);
+                for (idx, block) in doc.blocks.iter().enumerate() {
+                    match block {
+                        docs::DocBlock::Heading { level, inlines, .. } => {
+                            let sz = match level { 1 => 24., 2 => 20., 3 => 17., _ => 15. };
+                            col = col.child(div().text_size(px(sz)).font_weight(FontWeight::SEMIBOLD).child(docs::model::plain_inlines(inlines)));
+                        }
+                        docs::DocBlock::Paragraph(inlines) => {
+                            col = col.child(div().text_sm().child(docs::model::plain_inlines(inlines)));
+                        }
+                        docs::DocBlock::Mermaid { code } | docs::DocBlock::MathBlock { tex: code } => {
+                            let card = match rendered.get(&idx) {
+                                Some(Ok((image, w, h))) => div().p_3().rounded_md().border_1().border_color(p.border).bg(p.sidebar_bg).flex().justify_center().overflow_x_hidden().child(img(image.clone()).w(px(w.min(780.))).h(px(h * (w.min(780.) / w.max(1.))))),
+                                Some(Err(err)) => div().p_3().rounded_md().border_1().border_color(p.border).bg(p.sidebar_bg).text_xs().text_color(p.danger).child(format!("{err}\n{code}")),
+                                None => div().p_3().rounded_md().border_1().border_color(p.border).bg(p.sidebar_bg).text_xs().text_color(p.text_secondary).child(t!("Açılıyor…")),
+                            };
+                            col = col.child(card);
+                        }
+                        docs::DocBlock::CodeBlock { lang, code } => {
+                            let mut pre = div().flex().flex_col().p_3().rounded_md().border_1().border_color(p.border).bg(p.sidebar_bg).font_family("Consolas").text_xs();
+                            for line in docs::highlight::highlight_code(code, lang, self.dark).into_iter().take(200) {
+                                let mut r = div().flex().flex_row();
+                                for span in line {
+                                    r = r.child(div().text_color(rgb(span.rgb)).child(span.text));
+                                }
+                                pre = pre.child(r);
+                            }
+                            col = col.child(pre);
+                        }
+                        docs::DocBlock::Callout { title, blocks, .. } => {
+                            let mut txt = String::new();
+                            for b in blocks {
+                                b.plain_into(&mut txt);
+                            }
+                            col = col.child(div().p_3().rounded_md().border_l_4().border_color(p.accent).bg(p.accent.opacity(0.08)).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.clone())).child(div().text_sm().child(txt)));
+                        }
+                        other => {
+                            let mut txt = String::new();
+                            other.plain_into(&mut txt);
+                            if !txt.trim().is_empty() {
+                                col = col.child(div().text_sm().text_color(p.text_secondary).child(txt));
+                            }
+                        }
+                    }
+                }
+                div().id("dl-rich-md-scroll").size_full().overflow_y_scroll().bg(p.content_bg).child(col).into_any_element()
+            }
+        }
+    }
 }
 
 pub(crate) fn parse(source: &str) -> Markdown {
@@ -357,15 +502,9 @@ impl Viewer for MarkdownViewer {
     fn prepare(&mut self, f: &Probe, cx: &mut App) -> Prepared {
         let path = f.path.clone();
         let is_notebook = f.ext == "ipynb";
-        self.view = Some(DocView::load(cx, move || {
-            let source = if is_notebook {
-                notebook(&std::fs::read(&path).map_err(|e| e.to_string())?)?
-            } else {
-                read(&path).map_err(|e| e.to_string())?
-            };
-            Ok(parse(&source))
-        }));
-        Prepared::new((900.0, 760.0), super::file_name(&f.path))
+        let dark = rf_ui::theme::dark(cx.window_appearance());
+        self.view = Some(cx.new(|cx| MarkdownPane::new(path, is_notebook, dark, cx)).into());
+        Prepared::new((920.0, 760.0), super::file_name(&f.path))
     }
     fn render(&mut self, _window: &mut Window, _cx: &mut App) -> AnyElement {
         match &self.view {

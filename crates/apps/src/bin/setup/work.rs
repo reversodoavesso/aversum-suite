@@ -111,7 +111,7 @@ impl Source {
             }
             Self::Shelf(shelf, list) => {
                 let e = list.entry(file).with_context(missing)?;
-                e.unpack(shelf.open(&shelved(file)).map_err(anyhow::Error::msg)?, to, step)
+                e.unpack(shelf.open_entry(e, &shelved(file)).map_err(anyhow::Error::msg)?, to, step)
             }
             Self::Folder(dir) => step(fs::copy(dir.join(file), to).with_context(|| file.to_string())?),
             Self::None => bail!(missing()),

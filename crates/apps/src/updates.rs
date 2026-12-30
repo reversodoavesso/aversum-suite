@@ -35,6 +35,9 @@ pub struct Entry {
     pub at: u64,
     pub packed: u64,
     pub sha256: String,
+    /// Optional direct HTTPS URL for this packed file when reused from an earlier release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -73,7 +76,7 @@ impl Entry {
         pack.write_all(bytes)?;
         let packed = pack.finish()?;
         out.write_all(&packed)?;
-        Ok(Self { file: file.into(), size: bytes.len() as u64, at: 0, packed: packed.len() as u64, sha256: hex(&Sha256::digest(bytes)) })
+        Ok(Self { file: file.into(), size: bytes.len() as u64, at: 0, packed: packed.len() as u64, sha256: hex(&Sha256::digest(bytes)), url: None })
     }
 
     /// Writes it out from its packed form and checks that it is what was packed. `step` hears how many bytes came, and an error of it stops.
@@ -188,6 +191,26 @@ impl Shelf {
         Self::of(release("address"))
     }
 
+    fn fetch_https(url: &str, name: &str, short_timeout: bool) -> Result<Box<dyn Read>, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(if short_timeout { 60 } else { 1800 })))
+            // One that goes silent, as after a sleep of the PC, is given up soon: only then can the user stop it.
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+            .build().into();
+        match agent.get(url).call() {
+            Ok(answer) => Ok(Box::new(answer.into_body().into_reader())),
+            Err(ureq::Error::StatusCode(404 | 410)) => Err(tf!("Falta {name} no lugar das versões.")),
+            Err(e) => {
+                eprintln!("{url}: {e}");
+                Err(t!("O endereço das versões não respondeu.").into())
+            }
+        }
+    }
+
     pub fn open(&self, name: &str) -> Result<Box<dyn Read>, String> {
         match self {
             Self::Folder(dir) => match File::open(dir.join(name)) {
@@ -195,26 +218,21 @@ impl Shelf {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(tf!("Falta {name} no lugar das versões.")),
                 Err(e) => Err(e.to_string()),
             },
-            Self::Web(address) => {
-                let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .https_only(true)
-                    .timeout_connect(Some(Duration::from_secs(20)))
-                    .timeout_recv_response(Some(Duration::from_secs(60)))
-                    .timeout_recv_body(Some(Duration::from_secs(if name == LIST || name == SIGNATURE { 60 } else { 1800 })))
-                    // One that goes silent, as after a sleep of the PC, is given up soon: only then can the user stop it.
-                    .timeout_per_read(Some(Duration::from_secs(30)))
-                    .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-                    .build().into();
-                match agent.get(format!("{address}{name}")).call() {
-                    Ok(answer) => Ok(Box::new(answer.into_body().into_reader())),
-                    Err(ureq::Error::StatusCode(404 | 410)) => Err(tf!("Falta {name} no lugar das versões.")),
-                    Err(e) => {
-                        eprintln!("{address}{name}: {e}");
-                        Err(t!("O endereço das versões não respondeu.").into())
-                    }
-                }
-            }
+            Self::Web(address) => Self::fetch_https(&format!("{address}{name}"), name, name == LIST || name == SIGNATURE),
         }
+    }
+
+    /// Opens a packed program entry, following its optional direct HTTPS `url` for delta/hotfix web releases.
+    pub fn open_entry(&self, entry: &Entry, name: &str) -> Result<Box<dyn Read>, String> {
+        if matches!(self, Self::Web(_))
+            && let Some(url) = entry.url.as_deref()
+        {
+            if !url.starts_with("https://") {
+                return Err(damaged());
+            }
+            return Self::fetch_https(url, name, false);
+        }
+        self.open(name)
     }
 
     fn whole(&self, name: &str) -> Result<Vec<u8>, String> {
@@ -506,6 +524,22 @@ mod tests {
         assert_eq!(parsed.read, 42);
         assert!(parsed.available.is_empty());
         assert!(parsed.release_url.is_empty());
+    }
+
+    #[test]
+    fn entry_url_is_optional_and_must_use_https() {
+        let old: Entry = serde_json::from_str(r#"{"file":"dock.exe","size":10,"packed":5,"sha256":"abc"}"#).unwrap();
+        assert_eq!(old.url, None);
+        let serialized = serde_json::to_string(&old).unwrap();
+        assert!(!serialized.contains("url"));
+
+        let linked = Entry { url: Some("https://github.com/reversodoavesso/aversum-suite/releases/download/v0.2.5/dock.exe.zst".into()), ..old.clone() };
+        let back: Entry = serde_json::from_str(&serde_json::to_string(&linked).unwrap()).unwrap();
+        assert_eq!(back.url, linked.url);
+
+        let shelf = Shelf::Web("https://github.com/reversodoavesso/aversum-suite/releases/latest/download/".into());
+        let bad = Entry { url: Some("http://insecure.example/dock.exe.zst".into()), ..old };
+        assert!(shelf.open_entry(&bad, "dock.exe.zst").is_err());
     }
 
     /// A server that stops answering.

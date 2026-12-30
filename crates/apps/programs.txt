@@ -13,7 +13,7 @@ editor | {} Editor.exe | {} Editor de texto | file-text | Editor de texto
 fonts | {} Fonts.exe | {} Fontes | type | Fontes
 player | {} Player.exe | {} Player | play | Vídeo e música
 recorder | {} Recorder.exe | {} Gravador | mic | Gravador de som
-pdf | {} PDF.exe | {} PDF | book-open | Leitor de PDF
+pdf | {} PDF.exe | {} Documentos | book-open | Documentos
 planner | {} Planner.exe | {} Calendário | calendar-days | Calendário
 nearby | {} Nearby.exe | {} Enviar por perto | send | Enviar por perto
 draw | {} Draw.exe | {} Desenho | paintbrush | Desenho

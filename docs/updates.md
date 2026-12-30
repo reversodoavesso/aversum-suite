@@ -42,6 +42,29 @@ The first builds in `target/publish`, with no path of this PC left in the progra
 and publishes nothing. The third publishes every file of the folder, which must be empty of an older version: installed suites look at the files
 of the newest release that is not marked as a trial.
 
+### Faster hotfix releases
+
+When only specific apps changed (no edits to shared crates such as `kit`, `suite`, `lang`, `rf-ui`, `rf-win` or `system`), rebuild just those
+targets plus `setup.exe`:
+
+```
+scripts/build-release.ps1 -Only notes,browser
+scripts/build-release.ps1 -Only rf-app
+```
+
+`scripts/release-suite.ps1` automatically preserves the previous `dist/release` manifest and `.exe.zst` files in `dist/.release-cache` (or pass
+`-Reuse <dir>`) and copies unchanged `.exe.zst` files by SHA-256 instead of recompressing them.
+
+For lightweight hotfix releases on GitHub (once installed suites are on a version that supports `Entry.url`, i.e. `v0.2.6+`), pass `-BaseTag`:
+
+```
+scripts/release-suite.ps1 -Notes notes.txt -Key D:\keys\suite.txt -BaseTag v0.2.6
+```
+
+That skips `Setup.exe` (unless `-WithInstaller` is passed), packs only `setup.exe.zst` and the changed binaries, links unchanged entries to
+their HTTPS URLs on the base release (chaining cleanly across consecutive hotfixes), still runs `cargo xtask check`, and signs the full
+`list.json` with `list.sig`.
+
 Windows examines a program it does not know when it first runs, for about 3 s each, one at a time. So the setup has them examined in the
 background after it brought them, and the dock when it starts (`setup.exe ready`, `system::ready`): the first opening then takes 0.1 s.
 
