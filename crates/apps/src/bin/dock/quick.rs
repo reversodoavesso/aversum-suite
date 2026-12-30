@@ -49,6 +49,7 @@ pub struct Quick {
     media: media::Media,
     screens: brightness::Screens,
     weather_card: Entity<dock::weather::WeatherCard>,
+    update: Option<suite::updates::Notice>,
     focus: FocusHandle,
     _bar: Subscription,
 }
@@ -89,9 +90,20 @@ impl Quick {
         let weather_card = cx.new(|cx| dock::weather::WeatherCard::new(window, cx));
         let this = Self {
             bar, x, wifi: None, bluetooth: None, dark: toggles::is_dark(), awake: toggles::is_awake(), playing: None,
-            light: None, asking: None, user: display_name().into(), media, screens, weather_card, focus, _bar,
+            light: None, asking: None, user: display_name().into(), media, screens, weather_card, update: None, focus, _bar,
         };
         this.read_radios(cx);
+        cx.spawn(async move |this, cx| {
+            let notice = cx.background_spawn(async {
+                let started = suite::updates::started_version();
+                suite::updates::current_notice(started)
+            }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.update = notice;
+                cx.notify();
+            });
+        })
+        .detach();
         this
     }
 
@@ -252,6 +264,25 @@ impl Render for Quick {
                 .on_select(move |i, _, cx| bar.update(cx, |bar, cx| bar.set_tiling(i == 1, cx))));
 
         let bar = self.bar.clone();
+        let update_row = self.update.as_ref().map(|notice| {
+            let (label, icon) = if notice.ready {
+                (tf!("Reiniciar para o {} {}", apps::SUITE, notice.version), IconName::RotateCw)
+            } else {
+                (tf!("Atualização {} disponível", notice.version), IconName::Download)
+            };
+            let ready = notice.ready;
+            ListRow::new("suite-update", label).icon(icon)
+                .trailing(Icon::new(IconName::ChevronRight).size(icon::MD).text_color(p.accent))
+                .on_click(move |_, _, cx| {
+                    close_panel(cx);
+                    if ready {
+                        apps::updates::open(&["updates"]);
+                    } else {
+                        apps::updates::open(&["updates", "--apply"]);
+                    }
+                })
+        });
+
         let style = ListRow::new("look", t!("Aparência")).icon(IconName::Palette)
             .trailing(Icon::new(IconName::ChevronRight).size(icon::MD).text_color(p.text_muted))
             .on_click(move |_, _, cx| {
@@ -335,6 +366,7 @@ impl Render for Quick {
             .child(switches)
             .child(v_flex().gap(space::SM).children(sound).children(light))
             .child(windows)
+            .children(update_row)
             .child(style)
             .children(playing)
             .child(self.weather_card.clone())

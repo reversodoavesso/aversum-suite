@@ -34,14 +34,20 @@ pub struct Central {
     pub last: Option<Report>,
     /// The search that is under way: an older one that ends later is not heard.
     turn: usize,
+    /// Automatically apply the update once the current check finishes (when opened via `setup updates --apply`).
+    pub auto_apply: bool,
+    /// Dialog for entering a custom GitHub repo or release URL.
+    pub url_dialog: bool,
+    pub url_input: Entity<InputState>,
     _typing: gpui::Subscription,
 }
 
 impl Central {
     pub fn new(on: bool, own: Source, window: &mut Window, cx: &mut Context<Setup>) -> Self {
         let search = text_field(t!("Buscar aplicativo"), window, cx);
+        let url_input = text_field(t!("https://github.com/dono/repositorio"), window, cx);
         let _typing = cx.observe(&search, |_, _, cx| cx.notify());
-        Self { own, on, tab: 0, shown: 0, search, offer: Feed::Ready(None), choice: Choice::default(), leaving: None, last: None, turn: 0, _typing }
+        Self { own, on, tab: 0, shown: 0, search, offer: Feed::Ready(None), choice: Choice::default(), leaving: None, last: None, turn: 0, auto_apply: false, url_dialog: false, url_input, _typing }
     }
 
     fn offered(&self) -> Option<&Offer> {
@@ -77,13 +83,23 @@ impl Setup {
             }
             let Some(shelf) = choice.shelf() else { return (choice, Ok(None)) };
             match shelf.list() {
-                Ok(list) => (Choice::change(|c| c.read = updates::now()), Ok(Offer::of(Source::Shelf(shelf, list)))),
+                Ok(list) => {
+                    let here = updates::installed(&place::root()).unwrap_or_else(|| updates::VERSION.into());
+                    let saved = updates::record_seen(&shelf, &list, &here);
+                    (saved, Ok(Offer::of(Source::Shelf(shelf, list))))
+                }
                 Err(e) => (choice, Err(e)),
             }
-        }, move |this, (choice, offer), _| {
+        }, move |this, (choice, offer), cx| {
             if turn == this.central.turn {
                 this.central.choice = choice;
                 this.central.offer = Feed::from(offer);
+                if this.central.auto_apply {
+                    this.central.auto_apply = false;
+                    if this.central.offered().is_some_and(|o| matches!(o.standing, Standing::Newer | Standing::Uneven)) {
+                        let _ = this.work_on(|_| (), true, cx);
+                    }
+                }
             }
         });
     }
@@ -151,6 +167,34 @@ impl Setup {
                 self.central.choice.quiet = !on;
                 self.keep_choice(move |c| c.quiet = !on, cx);
             }
+            Act::AutoUpdate(on) => {
+                self.central.choice.auto = on;
+                self.keep_choice(move |c| c.auto = on, cx);
+            }
+            Act::OpenRelease => {
+                let url = self.release_url();
+                if let Some(url) = url {
+                    cx.open_url(&url);
+                }
+            }
+            Act::FromUrl => {
+                let current = self.central.choice.from.clone().or_else(|| {
+                    Shelf::usual().and_then(|s| match s {
+                        Shelf::Web(u) => Some(u),
+                        Shelf::Folder(_) => None,
+                    })
+                }).unwrap_or_default();
+                self.central.url_input.update(cx, |input, cx| input.set_value(current, window, cx));
+                self.central.url_dialog = true;
+            }
+            Act::CancelUrl => self.central.url_dialog = false,
+            Act::SaveUrl => {
+                let typed = self.central.url_input.read(cx).value().trim().to_owned();
+                let Some(shelf) = Shelf::of(&typed).filter(|s| matches!(s, Shelf::Web(_))) else {
+                    return failed(t!("Informe um link https:// válido do GitHub ou de uma pasta de versões."));
+                };
+                self.take_url(shelf, cx);
+            }
             Act::From { file } => {
                 let prompt = if file { t!("Usar este instalador") } else { t!("Usar esta pasta") };
                 let asked = cx.prompt_for_paths(PathPromptOptions { files: file, directories: !file, multiple: false, prompt: Some(prompt.into()) });
@@ -201,6 +245,27 @@ impl Setup {
                 eprintln!("{e:#}");
                 cx.emit(Note::Refused(Refusal::Failed(t!("Este instalador está incompleto. Baixe de novo.").into())));
             }
+        });
+    }
+
+    fn release_url(&self) -> Option<String> {
+        if let Some(Source::Shelf(shelf, list)) = self.central.offered().map(|o| &o.source)
+            && let Some(url) = shelf.release_page(Some(&list.version))
+        {
+            return Some(url);
+        }
+        self.central.choice.shelf().and_then(|s| s.release_page(None))
+    }
+
+    fn take_url(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        let Shelf::Web(address) = shelf.clone() else { return };
+        job(cx, move || shelf.list().map(|_| Choice::change(|c| c.from = Some(address))), |this, read, cx| match read {
+            Ok(_) => {
+                this.central.url_dialog = false;
+                this.central.own = Source::None;
+                this.look_for_versions(cx);
+            }
+            Err(e) => cx.emit(Note::Refused(Refusal::Failed(e))),
         });
     }
 
@@ -299,8 +364,9 @@ impl Setup {
 
     fn version_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let check = || Button::new("check", t!("Procurar agora")).compact();
+        let gh = self.release_url().is_some().then(|| Button::new("open-github", t!("Abrir no GitHub")).compact().icon(IconName::ExternalLink).on_click(press(cx, Act::OpenRelease)));
         let here = self.version.clone().unwrap_or_else(|| "?".into());
-        let mut rows = vec![SettingRow::new(format!("{} {here}", apps::SUITE), muted(tf!("{} de {} aplicativos", self.was.install.len(), catalog::items().count()), cx)).icon(IconName::LayoutGrid).into_any_element()];
+        let mut rows = vec![SettingRow::new(format!("{} {here}", apps::SUITE), h_flex().gap(space::SM).child(muted(tf!("{} de {} aplicativos", self.was.install.len(), catalog::items().count()), cx)).children(gh)).icon(IconName::LayoutGrid).into_any_element()];
         let row = match &self.central.offer {
             Feed::Loading => h_flex().py(space::XS).child(Spinner::new(t!("Procurando versão nova"))).into_any_element(),
             Feed::Failed(why) => SettingRow::new(t!("Não foi possível procurar"), check().on_click(press(cx, Act::Check))).about(why.clone()).icon(IconName::TriangleAlert).into_any_element(),
@@ -345,6 +411,7 @@ impl Setup {
             _ => from,
         };
         let mut places = vec![
+            MenuItem::new(t!("Um link do GitHub")).icon(IconName::Globe).on_click(press(cx, Act::FromUrl)),
             MenuItem::new(t!("Uma pasta com versões")).icon(IconName::FolderOpen).on_click(press(cx, Act::From { file: false })),
             MenuItem::new(t!("Um instalador baixado")).icon(IconName::Package).on_click(press(cx, Act::From { file: true })),
         ];
@@ -354,6 +421,8 @@ impl Setup {
         out.push(setting_group(t!("Procura"), [
             SettingRow::new(t!("Avisar quando sair uma versão nova"), Switch::new("tell", t!("Avisar quando sair uma versão nova"), !choice.quiet).bare().on_change(pick(cx, Act::Tell)))
                 .about(t!("O Dock confere uma vez por dia. Nada é instalado sem você pedir.")).icon(IconName::Bell).into_any_element(),
+            SettingRow::new(t!("Atualizar automaticamente"), Switch::new("auto-update", t!("Atualizar automaticamente"), choice.auto).bare().on_change(pick(cx, Act::AutoUpdate)))
+                .about(t!("Baixa e aplica em segundo plano. Aplicativos abertos mudam ao reiniciar.")).icon(IconName::RefreshCw).into_any_element(),
             SettingRow::new(t!("De onde vêm as versões"), MenuButton::new("from", t!("Escolher"), places)).about(from).icon(IconName::HardDrive).into_any_element(),
         ], cx).into_any_element());
         let mut suite_rows = vec![
@@ -386,6 +455,18 @@ impl Setup {
             }))
     }
 
+    fn url_dialog(&self, cx: &mut Context<Self>) -> Dialog {
+        let me = cx.entity();
+        Dialog::new("url-dialog", t!("Link do GitHub ou endereço de versões"), t!("Usar"))
+            .text(t!("Cole o link do repositório ou de uma release no GitHub. A assinatura continua sendo validada."))
+            .content(kit::text_input(&self.central.url_input, cx))
+            .cancel(t!("Cancelar"))
+            .on_answer(move |answer, window, cx| me.update(cx, |this, cx| {
+                if answer == Answer::Confirm { this.send(Act::SaveUrl, window, cx) } else { this.send(Act::CancelUrl, window, cx) }
+                cx.notify();
+            }))
+    }
+
     pub fn central(&self, cx: &mut Context<Self>) -> AnyElement {
         let tabs = Tabs::new("pages", self.central.tab).tab_with(IconName::LayoutGrid, t!("Aplicativos")).tab_with(IconName::RefreshCw, t!("Atualizações")).on_select(pick(cx, Act::Tab));
         let head = (self.central.tab != UPDATES).then(|| h_flex().flex_shrink_0().gap(space::MD).px(space::LG).pt(space::MD)
@@ -397,6 +478,7 @@ impl Setup {
             .children(head)
             .child(div().flex_1().min_h_0().child(ScrollArea::new(("central", self.central.tab), v_flex().p(space::LG).gap(space::MD).children(body))))
             .children(self.central.leaving.map(|item| self.away(item, cx)))
+            .children(self.central.url_dialog.then(|| self.url_dialog(cx)))
             .into_any_element()
     }
 }

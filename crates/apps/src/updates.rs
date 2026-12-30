@@ -169,10 +169,18 @@ pub enum Shelf {
 
 impl Shelf {
     pub fn of(text: &str) -> Option<Self> {
-        if text.starts_with("https://") {
-            return Some(Self::Web(format!("{}/", text.trim_end_matches('/'))));
+        if let Some(url) = suite::updates::normalize_url(text) {
+            return Some(Self::Web(url));
         }
         Some(PathBuf::from(text)).filter(|p| p.is_absolute()).map(Self::Folder)
+    }
+
+    /// The GitHub Releases web page matching this shelf, when this shelf points at GitHub.
+    pub fn release_page(&self, version: Option<&str>) -> Option<String> {
+        match self {
+            Self::Web(address) => suite::updates::release_page_url(address, version),
+            Self::Folder(_) => None,
+        }
     }
 
     /// The one of the suite.
@@ -277,10 +285,18 @@ pub struct Choice {
     pub from: Option<String>,
     /// The dock looks for nothing.
     pub quiet: bool,
+    /// Download and apply updates automatically in the background.
+    pub auto: bool,
     /// When a list was read last, in seconds since 1970.
     pub read: u64,
     /// The version that a notice told last.
     pub told: String,
+    /// Cached newer version discovered during the last check, read by every app in the suite.
+    pub available: String,
+    /// Release notes for `available`.
+    pub available_notes: String,
+    /// GitHub release page URL for `available`, when applicable.
+    pub release_url: String,
 }
 
 impl Choice {
@@ -329,6 +345,42 @@ pub fn open(args: &[&str]) {
     }
 }
 
+/// Records the outcome of a successful `list.json` check so every app can display the latest status.
+pub fn record_seen(shelf: &Shelf, list: &List, here: &str) -> Choice {
+    let newer = is_newer(&list.version, here);
+    let page = newer.then(|| shelf.release_page(Some(&list.version)).unwrap_or_default()).unwrap_or_default();
+    Choice::change(|c| {
+        c.read = now();
+        if newer {
+            c.available = list.version.clone();
+            c.available_notes = list.notes.clone();
+            c.release_url = page;
+        } else {
+            c.available.clear();
+            c.available_notes.clear();
+            c.release_url.clear();
+            c.told.clear();
+        }
+    })
+}
+
+/// Runs `setup.exe auto-update` silently in the background.
+pub fn start_auto_update() {
+    let Some(exe) = crate::roster::file_of("setup") else { return };
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    const QUIET: u32 = 0x0800_0000 | 0x4000; // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+    let started = std::process::Command::new(exe)
+        .arg("auto-update")
+        .creation_flags(QUIET)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Err(e) = started {
+        eprintln!("auto-update did not start: {e}");
+    }
+}
+
 fn look() {
     let choice = Choice::load();
     let Some(shelf) = choice.shelf().filter(|_| choice.due(now())) else { return };
@@ -338,18 +390,23 @@ fn look() {
     };
     let root = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_owned())).unwrap_or_default();
     let here = installed(&root).unwrap_or_else(|| VERSION.into());
-    let tell = is_newer(&list.version, &here) && list.version != choice.told;
+    let updated = record_seen(&shelf, &list, &here);
+    if !is_newer(&list.version, &here) {
+        return;
+    }
+    if updated.auto {
+        start_auto_update();
+        return;
+    }
+    let tell = list.version != updated.told;
     let shown = tell && {
         let (title, line) = (tf!("Saiu o {} {}", crate::SUITE, list.version), t!("Clique para ver o que mudou e atualizar."));
         let toast = rf_win::toast_post::Toast { tag: "version", title: &title, lines: &[line], launch: "open", buttons: &[], stays: false };
         rf_win::toast_post::show(&app_id(), &toast, |_| open(&["updates"])).map_err(|e| eprintln!("a version was not told: {e}")).is_ok()
     };
-    Choice::change(|c| {
-        c.read = now();
-        if shown {
-            c.told = list.version;
-        }
-    });
+    if shown {
+        Choice::change(|c| c.told = list.version);
+    }
 }
 
 /// Looks for a new version once a day and tells of it, from now until the program ends.
@@ -425,8 +482,30 @@ mod tests {
     #[test]
     fn a_place_is_a_folder_or_a_safe_address() {
         assert_eq!(Shelf::of("https://a.example/x"), Some(Shelf::Web("https://a.example/x/".into())));
+        assert_eq!(
+            Shelf::of("https://github.com/reversodoavesso/aversum-suite"),
+            Some(Shelf::Web("https://github.com/reversodoavesso/aversum-suite/releases/latest/download/".into()))
+        );
+        assert_eq!(
+            Shelf::of("https://github.com/reversodoavesso/aversum-suite/releases/tag/v0.2.5"),
+            Some(Shelf::Web("https://github.com/reversodoavesso/aversum-suite/releases/download/v0.2.5/".into()))
+        );
+        assert_eq!(
+            Shelf::of("https://github.com/reversodoavesso/aversum-suite/releases/latest/download/").unwrap().release_page(Some("0.2.5")),
+            Some("https://github.com/reversodoavesso/aversum-suite/releases/tag/v0.2.5".into())
+        );
         assert!(matches!(Shelf::of(r"C:\versions"), Some(Shelf::Folder(_))));
         assert!(Shelf::of("http://a.example/").is_none() && Shelf::of("").is_none() && Shelf::of("versions").is_none());
+    }
+
+    #[test]
+    fn old_updates_json_still_loads_with_defaults() {
+        let parsed: Choice = serde_json::from_str(r#"{"quiet":true,"read":42}"#).unwrap();
+        assert!(parsed.quiet);
+        assert!(!parsed.auto);
+        assert_eq!(parsed.read, 42);
+        assert!(parsed.available.is_empty());
+        assert!(parsed.release_url.is_empty());
     }
 
     /// A server that stops answering.

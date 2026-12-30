@@ -58,6 +58,10 @@ fn order(args: &[String]) -> Result<()> {
         ["ready"] => work::ready(&root),
         // The end of an update, which the new setup does after the old one brought it.
         ["settle"] => work::settle()?,
+        // Silent background check triggered when any app opens (throttled and locked).
+        ["check-update"] => check_update(false)?,
+        // Silent background download and apply of a newer signed release.
+        ["auto-update"] => check_update(true)?,
         ["pack", build, to] | ["pack", build, to, _] => {
             let bytes = pack::write(Path::new(build), Path::new(to), &notes(args.get(3))?, secret()?.as_deref()).context("the setup was not written")?;
             println!("{to}: {} MB", bytes >> 20);
@@ -74,7 +78,7 @@ fn order(args: &[String]) -> Result<()> {
             std::io::Write::write_all(&mut file, secret.as_bytes())?;
             println!("{to} holds the secret half: keep a copy away from this PC and out of the repository.\nFor crates/apps/release.txt: key | {public}");
         }
-        _ => bail!("say `updates`, `on`, `off`, `shell on`, `shell off`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes]` or `key <file>`"),
+        _ => bail!("say `updates`, `on`, `off`, `shell on`, `shell off`, `check-update`, `auto-update`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes]` or `key <file>`"),
     }
     println!("done");
     Ok(())
@@ -91,6 +95,58 @@ fn notes(file: Option<&String>) -> Result<String> {
     file.map_or(Ok(String::new()), |f| std::fs::read_to_string(f).with_context(|| f.clone()))
 }
 
+/// Checks the configured release source silently and optionally downloads & applies a newer signed version.
+fn check_update(force_apply: bool) -> Result<()> {
+    let lock = std::env::temp_dir().join(format!("{}-update-check", apps::SUITE));
+    let Ok(_held) = system::held::hold(&lock, false) else {
+        return Ok(());
+    };
+    let choice = apps::updates::Choice::load();
+    let Some(shelf) = choice.shelf() else { return Ok(()) };
+    let list = match shelf.list() {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("new versions: {e}");
+            return Ok(());
+        }
+    };
+    let root = place::root();
+    let here = apps::updates::installed(&root).unwrap_or_else(|| apps::updates::VERSION.into());
+    let updated = apps::updates::record_seen(&shelf, &list, &here);
+    if !apps::updates::is_newer(&list.version, &here) {
+        return Ok(());
+    }
+    if !(force_apply || updated.auto) {
+        return Ok(());
+    }
+    let version = list.version.clone();
+    let source = work::Source::Shelf(shelf.clone(), list);
+    let plan = work::present();
+    let report = work::run(&source, &plan, &work::Told::default());
+    if !report.failed.is_empty() || report.stopped {
+        for why in &report.failed {
+            eprintln!("auto-update: {why}");
+        }
+        return Ok(());
+    }
+    apps::updates::Choice::change(|c| {
+        c.read = apps::updates::now();
+        c.available.clear();
+        c.available_notes.clear();
+        c.release_url.clear();
+        c.told.clear();
+    });
+    let title = tf!("{} {} instalado", apps::SUITE, version);
+    let line = if report.busy.is_empty() {
+        t!("Os aplicativos já estão atualizados.")
+    } else {
+        t!("Reinicie os aplicativos abertos para concluir.")
+    };
+    let toast = rf_win::toast_post::Toast { tag: "version", title: &title, lines: &[line], launch: "open", buttons: &[], stays: false };
+    let _ = rf_win::toast_post::show(&apps::updates::app_id(), &toast, |_| apps::updates::open(&["updates"]));
+    Ok(())
+}
+
 fn main() {
     if let Some(dir) = place::sandbox().filter(|_| std::env::var_os("SUITE_DATA_DIR").is_none()) {
         // SAFETY: no other thread runs yet.
@@ -100,7 +156,7 @@ fn main() {
     suite::common::translate_borrowed();
     kit::style::load();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args == ["uninstall"] || args == ["updates"] {
+    if args.is_empty() || args == ["uninstall"] || args == ["updates"] || args == ["updates", "--apply"] {
         return suite::run::<view::Setup>();
     }
     use_console();

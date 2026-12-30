@@ -852,6 +852,8 @@ fn session_text_width(
 
 pub struct Workspace {
     tabs: Vec<Tab>,
+    /// Suite update / pending restart notice shown as a compact pill in the title bar.
+    suite_update: Option<suite::updates::Notice>,
     /// Compact overlay (small, always-on-top window): the placement to restore on exit.
     compact: Option<CompactRestore>,
     active: usize,
@@ -2848,6 +2850,7 @@ impl Workspace {
 
         let mut this = Self {
             tabs: Vec::new(),
+            suite_update: None,
             active: 0,
             closed: Vec::new(),
             places,
@@ -3016,6 +3019,29 @@ impl Workspace {
         // tab and sliding the "+" in (seen frame by frame, 2026-11-16: the folder is listed in the first picture, the tab strip moves
         // for 280 ms more), and the speed test, which waits for the picture to stand still, counted that as "not open yet".
         this.tab_anim = None;
+        #[cfg(windows)]
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                let started = cx.background_spawn(async { suite::updates::started_version().map(str::to_owned) }).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                cx.background_spawn(async { suite::updates::trigger_background_check() }).await;
+                loop {
+                    let s = started.clone();
+                    let notice = cx.background_spawn(async move { suite::updates::current_notice(s.as_deref()) }).await;
+                    let alive = this.update(cx, |this, cx| {
+                        if this.suite_update != notice {
+                            this.suite_update = notice;
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                }
+            })
+            .detach();
+        }
         this
     }
 
@@ -6127,6 +6153,45 @@ impl Workspace {
             (Some(tabs), Some(plus))
         };
 
+        let update_pill = self.suite_update.as_ref().map(|notice| {
+            let (available_tip, restart_tip) = suite::updates::file_manager_labels();
+            let (label, tip, ready) = if notice.ready {
+                (format!("↻ {}", notice.version), restart_tip, true)
+            } else {
+                (format!("↓ {}", notice.version), available_tip, false)
+            };
+            div()
+                .id("suite-update-pill")
+                .role(Role::Button)
+                .aria_label(tip)
+                .flex_shrink_0()
+                .ml_auto()
+                .mr(px(4.))
+                .mb(px(4.))
+                .h(px(22.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded(theme::RADIUS_SM)
+                .bg(p.accent.opacity(0.16))
+                .text_color(p.accent)
+                .text_xs()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .hover(|s| s.bg(p.accent.opacity(0.24)))
+                .when(!popups_open, |d| d.tooltip(move |_, cx| rf_ui::tooltip::label(tip, cx)))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    if ready {
+                        if suite::updates::relaunch_self() {
+                            window.remove_window();
+                        }
+                    } else {
+                        cx.background_spawn(async { suite::updates::open_updates(false) }).detach();
+                    }
+                }))
+        });
+
         p.title_bar(
             theme::titlebar_h(),
             h_flex()
@@ -6161,6 +6226,7 @@ impl Workspace {
                     .children(session_label)
                     .children(tabs)
                     .children(new_tab)
+                    .children(update_pill)
                     // a tab let go of on the bar's empty part, after the last tab, goes to the end (Discord, 2026-12-23: it did
                     // nothing). A tab under the pointer takes the drop first; this is no window-moving hitbox (no occlude). Not with
                     // the tabs in a column: those are not on this bar.

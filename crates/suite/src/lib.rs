@@ -17,6 +17,7 @@ mod host;
 mod part;
 mod place;
 pub mod prelude;
+pub mod updates;
 
 pub use consent::shown_whole;
 pub use desk::{Desk, attend};

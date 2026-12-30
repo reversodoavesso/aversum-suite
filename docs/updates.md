@@ -13,7 +13,7 @@ name can hold it: a folder of the PC, a web server, the files of a GitHub releas
 
 | Step | What holds |
 |---|---|
-| Look | The window asks when it opens. The dock asks once a day and only shows a notice, which can be turned off. Nothing is installed by itself |
+| Look | The window asks when it opens. The dock asks once a day and only shows a notice, which can be turned off. Every open app also reads the cached status and triggers a throttled silent check when stale, showing a compact update indicator with a link to the GitHub release. Nothing is installed by itself unless the user turns on automatic updates in Agorel Central |
 | Check | `list.sig` has to be of the key in `crates/apps/release.txt`, wherever the list is. An installer carries the same signature. A build with no key takes a list only from a folder inside the user's own, which other accounts do not write to |
 | Compare | By the numbers of the version, never back to an older one. Only programs that are installed and differ are brought |
 | Bring | Everything comes to `incoming` first and is held to its SHA-256. Until then the user can stop and nothing has changed |
@@ -22,8 +22,10 @@ name can hold it: a folder of the PC, a web server, the files of a GitHub releas
 
 A program that runs goes on with its old file until it closes; the window tells which. Only one window works at a time.
 
-An installer that opens on a PC with the suite is a version too: it offers itself. In "Atualizações" the user can point to another folder
-or to an installer.
+An installer that opens on a PC with the suite is a version too: it offers itself. In "Atualizações" the user can point to another folder,
+a GitHub repository/release link, or an installer, and can turn on automatic background updates. `scripts/release-suite.ps1` refuses to write
+an unsigned release when `crates/apps/release.txt` has a public key, clears stale files from `dist/release`, and verifies that `list.json` and
+`list.sig` are present before returning.
 
 ## Making one
 

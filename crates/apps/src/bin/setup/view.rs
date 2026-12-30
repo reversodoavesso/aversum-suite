@@ -47,7 +47,12 @@ acts! {
     Update,
     Check,
     Tell(bool),
+    AutoUpdate(bool),
+    OpenRelease,
     From { file: bool },
+    FromUrl,
+    SaveUrl,
+    CancelUrl,
     Usual,
     Reopen,
     RestartDock,
@@ -537,7 +542,7 @@ impl Part for Setup {
             Command::read("open", "Opens what was installed"),
         ])
         .moves(&["go", "remove", "understood", "leaving", "close", "stop", "tab", "show", "launch", "add", "place", "ask-away", "away", "update", "check", "tell",
-            "from", "usual", "reopen", "restart-dock", "heard", "wizard", "app-defaults", "shell-mode"])
+            "auto-update", "open-release", "from", "from-url", "save-url", "cancel-url", "usual", "reopen", "restart-dock", "heard", "wizard", "app-defaults", "shell-mode"])
         .closed()
         .built();
 
@@ -582,6 +587,10 @@ impl Part for Setup {
         self.leaving = args.iter().any(|a| a == "uninstall");
         if args.iter().any(|a| a == "updates") {
             self.central.tab = UPDATES;
+        }
+        if args.iter().any(|a| a == "--apply") {
+            self.central.tab = UPDATES;
+            self.central.auto_apply = true;
         }
     }
 

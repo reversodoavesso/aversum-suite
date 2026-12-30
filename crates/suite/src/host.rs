@@ -5,7 +5,7 @@ use gpui::{
     px, size,
 };
 use kit::{
-    Answer, Badge, Dialog, Palette, ScrollArea, Toasts, Tone, frame, h_flex, labels,
+    Answer, Badge, Button, Dialog, IconName, MenuButton, MenuItem, Palette, ScrollArea, Toasts, Tone, frame, h_flex, labels,
     tokens::{space, typography},
     v_flex,
 };
@@ -32,6 +32,8 @@ struct Host<P: Part> {
     before: Option<FocusHandle>,
     /// As the taskbar shows it.
     title: SharedString,
+    /// Available update or pending restart notice from `updates.json` / `setup.exe`.
+    update: Option<crate::updates::Notice>,
     _notes: Subscription,
 }
 
@@ -70,7 +72,29 @@ impl<P: Part> Host<P> {
         });
         // The part changes its title with what it shows, and is drawn without its window being drawn.
         cx.observe_in(&part, window, |this, _, window, cx| this.name(window, cx)).detach();
-        Self { part, toasts: cx.new(|_| Toasts::new(t!("Fechar"))), asking: None, consent: Consent::default(), over: false, before: None, title: P::INFO.title().into(), _notes }
+        if P::INFO.built && !P::INFO.bare && P::INFO.id != "setup" {
+            cx.spawn(async move |this, cx| {
+                let started = cx.background_spawn(async { crate::updates::started_version().map(str::to_owned) }).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                cx.background_spawn(async { crate::updates::trigger_background_check() }).await;
+                loop {
+                    let s = started.clone();
+                    let notice = cx.background_spawn(async move { crate::updates::current_notice(s.as_deref()) }).await;
+                    let alive = this.update(cx, |this, cx| {
+                        if this.update != notice {
+                            this.update = notice;
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        return;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                }
+            })
+            .detach();
+        }
+        Self { part, toasts: cx.new(|_| Toasts::new(t!("Fechar"))), asking: None, consent: Consent::default(), over: false, before: None, title: P::INFO.title().into(), update: None, _notes }
     }
 
     /// What the question says a request is about, and where in the part it would happen.
@@ -217,9 +241,45 @@ impl<P: Part> Render for Host<P> {
         if std::mem::replace(&mut self.over, over) != over {
             self.part.update(cx, |part, cx| part.covered(over, window, cx));
         }
+        let update_badge = self.update.as_ref().map(|notice| {
+            let version = notice.version.clone();
+            if notice.ready {
+                let part = self.part.clone();
+                Button::new("suite-update-restart", tf!("Reiniciar ({})", version))
+                    .compact()
+                    .icon(IconName::RotateCw)
+                    .on_click(move |_, window, cx| {
+                        if part.update(cx, |part, cx| part.leave(window, cx)) {
+                            crate::updates::relaunch_self();
+                            close::<P>(window);
+                        }
+                    })
+                    .into_any_element()
+            } else {
+                let mut items = vec![
+                    MenuItem::new(t!("Atualizar agora")).icon(IconName::Download).on_click(|_, _, cx| {
+                        cx.background_spawn(async { crate::updates::open_updates(true) }).detach();
+                    }),
+                    MenuItem::new(t!("Ver o que mudou")).icon(IconName::RefreshCw).on_click(|_, _, cx| {
+                        cx.background_spawn(async { crate::updates::open_updates(false) }).detach();
+                    }),
+                ];
+                if !notice.release_url.is_empty() {
+                    let url = notice.release_url.clone();
+                    items.push(MenuItem::new(t!("Abrir no GitHub")).icon(IconName::ExternalLink).on_click(move |_, _, cx| {
+                        cx.open_url(&url);
+                    }));
+                }
+                MenuButton::new("suite-update-menu", tf!("Atualizar {}", version), items)
+                    .compact()
+                    .icon(IconName::Download)
+                    .into_any_element()
+            }
+        });
         let bar = h_flex().gap(space::SM)
             .child(typography::BODY.apply(div()).text_color(p.text_muted).truncate().child(self.title.clone()))
-            .children((!P::INFO.built).then(|| Badge::new(t!("Em construção"), Tone::Neutral)));
+            .children((!P::INFO.built).then(|| Badge::new(t!("Em construção"), Tone::Neutral)))
+            .children(update_badge);
         let question = self.asking.clone().map(|(command, act)| {
             let me = cx.entity();
             let lost = match command.risk {
