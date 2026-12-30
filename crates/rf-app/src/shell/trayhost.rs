@@ -89,6 +89,7 @@ pub fn config_from(log_only: Option<&str>, packing: Option<&str>, visible: Optio
         rect_packing: rect_packing_from(packing),
         visible: visible_from(visible),
         broadcast_on_start: !no_start_broadcast_from(no_start_broadcast),
+        standalone: false,
     }
 }
 

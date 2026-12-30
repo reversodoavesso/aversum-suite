@@ -310,8 +310,8 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
                 a.clip_key(key);
             }
         }
-        // (never asked for here: the island follows the keys that Windows answers)
-        Posted::Volume(_) => {}
+        // (never asked for here: the island follows the keys that Windows answers, and Aversum Dock handles Win+P)
+        Posted::Volume(_) | Posted::WinCombo(Combo::Displays) => {}
         Posted::TaskManager => {
             if log_only {
                 a.log("ctrl+shift+esc: would open the task manager (log only)");
