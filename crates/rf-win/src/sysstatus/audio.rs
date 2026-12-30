@@ -42,7 +42,7 @@ use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Media::Audio::{
     AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
-    MMDeviceEnumerator, eCapture, eConsole, eMultimedia, eRender,
+    MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree, STGM_READ};
@@ -279,6 +279,31 @@ pub fn set_input_muted(muted: bool) {
     if e.mute.push(muted) {
         let _ = e.tx.send(Msg::Write);
     }
+}
+
+/// The device ID of the default communications output endpoint, if available.
+pub fn default_communications_output() -> Option<String> {
+    default_communications(Flow::Output)
+}
+
+/// The device ID of the default communications input endpoint, if available.
+pub fn default_communications_input() -> Option<String> {
+    default_communications(Flow::Input)
+}
+
+fn default_communications(flow: Flow) -> Option<String> {
+    init_mta();
+    let en: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()?;
+    let dev = unsafe { en.GetDefaultAudioEndpoint(flow.data(), eCommunications) }.ok()?;
+    unsafe { device_id(&dev) }
+}
+
+/// Sets the default communications endpoint (`eCommunications`) using `IPolicyConfig`.
+pub fn set_default_communications(id: &str) -> Result<(), String> {
+    init_mta();
+    let policy: IPolicyConfig = unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) }.map_err(|e| e.to_string())?;
+    let w = crate::wide::wide(id);
+    unsafe { policy.SetDefaultEndpoint(w.as_ptr(), eCommunications.0).ok() }.map_err(|e| e.to_string())
 }
 
 /// The user chose an input device in the panel's list: as [`set_default_output`].
@@ -682,6 +707,11 @@ mod tests {
     fn our_own_writes_are_told_from_the_system_s() {
         // the context is a fixed non-null GUID: a write by another program carries none or its own
         assert_ne!(OWN_CONTEXT, GUID::zeroed());
+    }
+
+    #[test]
+    fn default_communications_endpoints_can_be_queried() {
+        let _ = (default_communications_output(), default_communications_input());
     }
 
     #[test]

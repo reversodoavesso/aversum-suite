@@ -20,13 +20,13 @@ pub struct CertInfo {
 const SIMPLE_DISPLAY: u32 = 4; // CERT_NAME_SIMPLE_DISPLAY_TYPE
 const ISSUER: u32 = 1; // CERT_NAME_ISSUER_FLAG
 
-fn filetime_ms(low: u32, high: u32) -> i64 {
+pub(crate) fn filetime_ms(low: u32, high: u32) -> i64 {
     let t = ((high as i64) << 32) | low as i64;
     (t - 116_444_736_000_000_000) / 10_000
 }
 
 /// DER as is; Base64 / PEM decoded.
-fn der(data: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn der(data: &[u8]) -> Option<Vec<u8>> {
     if data.first() == Some(&0x30) {
         return Some(data.to_vec());
     }

@@ -34,6 +34,11 @@ fn files() -> Option<PathBuf> {
     Some(exe.parent()?.join("current").join(format!("{}.exe", apps::SUITE))).filter(|p| p.exists())
 }
 
+/// Our screen capture app, when it is installed beside the dock.
+fn capture() -> Option<PathBuf> {
+    apps::beside("capture.exe", "Capture.exe")
+}
+
 fn tell(shared: &Shared, w: Wanted) {
     shared.set_digits(w.keys);
     shared.set_search(w.keys);
@@ -41,8 +46,11 @@ fn tell(shared: &Shared, w: Wanted) {
     shared.set_win_e(w.keys && files().is_some());
     shared.set_windows(w.keys && w.snap, w.keys && w.switcher);
     shared.set_settings(w.keys);
+    shared.set_snip(w.keys && capture().is_some());
     shared.set_task_manager(w.keys);
     shared.set_volume(w.keys);
+    shared.set_history(w.keys);
+    shared.set_emoji(w.keys);
     shared.set_wanted(w.keys, w.switcher);
 }
 
@@ -172,6 +180,20 @@ fn answer(posted: Posted, cx: &mut App) {
             }
         }
         Posted::WinCombo(Combo::TaskView) => switcher::overview(cx),
+        Posted::WinCombo(Combo::InputPanel(rf_win::shellhost::input_panel::View::Clipboard)) => crate::clips::toggle_at_center(cx),
+        Posted::WinCombo(Combo::InputPanel(rf_win::shellhost::input_panel::View::Emoji)) => crate::emoji::toggle_at_center(cx),
+        Posted::WinCombo(Combo::SystemMenu) => crate::commands::toggle_at_center(cx),
+        Posted::WinCombo(Combo::Run) => crate::launcher::toggle(cx),
+        Posted::WinCombo(Combo::Snip) => {
+            if let Some(exe) = capture() {
+                cx.background_executor().spawn(async move {
+                    if let Err(e) = std::process::Command::new(exe).spawn() {
+                        eprintln!("the capture app did not open: {e}");
+                    }
+                })
+                .detach();
+            }
+        }
         Posted::Chord { effect: Effect::Open { scope, backwards }, seq } => {
             switcher::open(scope, backwards, Some(seq), cx);
         }

@@ -2,6 +2,7 @@
 
 use super::*;
 use rf_win::control::{
+    features::{self, OptionalFeature},
     programs::{self, Program},
     winget::{self, Offer},
 };
@@ -27,6 +28,7 @@ pub struct Programs {
     /// `None` until it is looked for.
     updates: Option<Feed<Vec<Offer>>>,
     found: Option<Feed<Vec<Offer>>>,
+    features: Option<Feed<Vec<OptionalFeature>>>,
     /// What opens each of [`KINDS`].
     openers: Vec<String>,
     /// By its identifier.
@@ -40,7 +42,7 @@ impl Programs {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let field = text_field(t!("Buscar aplicativo"), window, cx);
         let _field = cx.observe(&field, |_, _, cx| cx.notify());
-        Self { view: 0, field, all: Feed::Loading, reading: false, updates: None, found: None, openers: Vec::new(), chosen: None, busy: None, _field }
+        Self { view: 0, field, all: Feed::Loading, reading: false, updates: None, found: None, features: None, openers: Vec::new(), chosen: None, busy: None, _field }
     }
 
     fn text(&self, cx: &gpui::App) -> String {
@@ -60,9 +62,21 @@ impl Programs {
         feed.as_ref().and_then(|f| f.get()).map_or(&[], |v| v.as_slice())
     }
 
+    fn filtered_features(&self, cx: &gpui::App) -> Vec<&OptionalFeature> {
+        let wanted = apps::fold(&self.text(cx));
+        self.features.as_ref().and_then(|f| f.get()).into_iter().flatten().filter(|f| {
+            let all = apps::fold(&format!("{} {}", f.caption, f.name));
+            wanted.split_whitespace().all(|w| all.contains(w))
+        }).collect()
+    }
+
     /// The identifiers of the rows on screen.
     fn ids(&self, cx: &gpui::App) -> Vec<String> {
-        if self.view == 0 { self.installed(cx).iter().map(|p| p.id.clone()).collect() } else { self.offers().iter().map(|o| o.id.clone()).collect() }
+        match self.view {
+            0 => self.installed(cx).iter().map(|p| p.id.clone()).collect(),
+            4 => self.filtered_features(cx).iter().map(|f| f.name.clone()).collect(),
+            _ => self.offers().iter().map(|o| o.id.clone()).collect(),
+        }
     }
 }
 
@@ -119,15 +133,47 @@ impl Settings {
         });
     }
 
+    fn read_features(&mut self, cx: &mut Context<Self>) {
+        self.programs.features = Some(Feed::Loading);
+        job(cx, features::list, |this, done, _| {
+            this.programs.features = Some(match done {
+                Ok(all) => Feed::Ready(all),
+                Err(e) => {
+                    eprintln!("features: {e}");
+                    Feed::Failed(t!("Não foi possível ler os recursos do Windows.").into())
+                }
+            });
+        });
+    }
+
     pub(super) fn programs_act(&mut self, act: Act, cx: &mut Context<Self>) -> Outcome {
         match act {
             Act::ProgramsView(view) => {
-                self.programs.view = view.min(3);
+                self.programs.view = view.min(4);
                 self.programs.chosen = None;
+                if self.programs.view == 4 && self.programs.features.is_none() {
+                    self.read_features(cx);
+                }
             }
             Act::ChooseProgram(row) => self.programs.chosen = self.programs.ids(cx).get(row).cloned(),
             Act::Programs => return Ok(self.listed(cx)?.iter().map(|p| serde_json::json!({ "id": p.id, "name": p.name, "version": p.version, "maker": p.maker })).collect()),
+            Act::RefreshFeatures => self.read_features(cx),
             _ if self.programs.busy.is_some() => return Err(Refusal::Failed(t!("Espere o outro aplicativo terminar.").into())),
+            Act::ToggleFeature { name, enable } => {
+                self.programs.busy = Some(name.clone());
+                job(cx, move || features::set_enabled(&name, enable), move |this, done, cx| {
+                    this.programs.busy = None;
+                    match done {
+                        Ok(_) => cx.emit(Note::Done(t!("Recurso atualizado. Pode ser necessário reiniciar o computador.").into())),
+                        Err(e) if e == "declined" => cx.emit(Note::Refused(Refusal::Failed(t!("Ação cancelada pelo usuário.").into()))),
+                        Err(e) => {
+                            eprintln!("dism failed: {e}");
+                            cx.emit(Note::Refused(Refusal::Failed(t!("O DISM não conseguiu alterar o recurso.").into())));
+                        }
+                    }
+                    this.read_features(cx);
+                });
+            }
             Act::Uninstall { id } => {
                 let Some(way) = self.listed(cx)?.iter().find(|p| p.id == id).map(|p| p.way.clone()) else { return Err(Refusal::Unknown(id)) };
                 self.programs.busy = Some(id);
@@ -156,16 +202,17 @@ impl Settings {
     /// Its lists scroll by themselves.
     pub(super) fn programs_page(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = &self.programs;
-        let views = Segmented::new("programs-view", [t!("Instalados"), t!("Atualizações"), t!("Instalar"), t!("App padrão")], this.view).on_select(pick(cx, Act::ProgramsView));
+        let views = Segmented::new("programs-view", [t!("Instalados"), t!("Atualizações"), t!("Instalar"), t!("App padrão"), t!("Recursos do Windows")], this.view).on_select(pick(cx, Act::ProgramsView));
         let field = || search_field(&this.field, t!("Limpar"), cx);
         let text = this.text(cx);
         let mut top = h_flex().flex_shrink_0().gap(space::SM).flex_wrap().child(views);
-        if this.view == 0 || this.view == 2 {
+        if this.view == 0 || this.view == 2 || this.view == 4 {
             top = top.child(div().flex_1().min_w(px(180.)).child(field()));
         }
         match this.view {
             1 => top = top.child(Button::new("look-for-updates", t!("Procurar")).disabled(matches!(this.updates, Some(Feed::Loading))).on_click(press(cx, Act::LookForUpdates))),
             2 => top = top.child(Button::new("find-program", t!("Buscar")).disabled(text.is_empty() || matches!(this.found, Some(Feed::Loading))).on_click(press(cx, Act::FindProgram { name: text }))),
+            4 => top = top.child(Button::new("refresh-features", t!("Atualizar")).icon(IconName::RefreshCw).disabled(matches!(this.features, Some(Feed::Loading))).on_click(press(cx, Act::RefreshFeatures))),
             _ => {}
         }
         let at = this.chosen.as_ref().and_then(|id| this.ids(cx).iter().position(|i| i == id));
@@ -198,7 +245,7 @@ impl Settings {
                 offers(&this.found, t!("Aplicativos novos"), t!("Busque pelo nome no catálogo do winget, do Windows."), t!("Nada com esse nome"), cx),
                 Some(Button::new("install-program", t!("Instalar")).disabled(!idle).on_click(press(cx, Act::InstallProgram { id }))),
             ),
-            _ => {
+            3 => {
                 let rows = KINDS.iter().zip(this.openers.iter().map(Some).chain(std::iter::repeat(None))).map(|(&(kind, name, icon), opener)| {
                     let now = match opener { None => "", Some(o) if o.is_empty() => t!("Nenhum aplicativo"), Some(o) => o };
                     SettingRow::new(lang::say(name), muted(now.to_owned(), cx).text_right()).about(format!(".{kind}")).icon(icon).into_any_element()
@@ -206,6 +253,46 @@ impl Settings {
                 let choose = SettingRow::new(t!("Mudar o app padrão"), Button::new("choose-default", t!("Abrir no Windows")).on_click(press(cx, Act::OpenInWindows { page: "ms-settings:defaultapps".into() })))
                     .about(t!("O Windows só aceita a troca feita por você, na página dele"));
                 (kit::ScrollArea::new("defaults", v_flex().child(setting_group(t!("O que abre o quê"), rows.chain([choose.into_any_element()]).collect::<Vec<_>>(), cx))).into_any_element(), None)
+            }
+            _ => {
+                let selected_feature = this.chosen.as_ref().and_then(|name| {
+                    this.features.as_ref().and_then(|f| f.get()).and_then(|all| all.iter().find(|x| x.name == *name))
+                });
+                let button = Some(match selected_feature {
+                    Some(feat) => {
+                        let enable = !feat.enabled;
+                        Button::new("toggle-feature", if enable { t!("Ativar recurso") } else { t!("Desativar recurso") })
+                            .kind(if enable { ButtonKind::Primary } else { ButtonKind::Secondary })
+                            .disabled(this.busy.is_some())
+                            .on_click(press(cx, Act::ToggleFeature { name: feat.name.clone(), enable }))
+                    }
+                    None => Button::new("toggle-feature", t!("Ativar recurso")).disabled(true),
+                });
+                let body = match &this.features {
+                    None => empty_state(IconName::SlidersHorizontal, t!("Recursos do Windows"), t!("Carregando recursos opcionais do sistema."), cx).into_any_element(),
+                    Some(feed) => feed.show(IconName::SlidersHorizontal, cx, |_| {
+                        let list = this.filtered_features(cx);
+                        if list.is_empty() {
+                            return empty_state(IconName::Search, t!("Nenhum recurso"), t!("Tente outro nome."), cx).into_any_element();
+                        }
+                        let rows = list.iter().map(|f| {
+                            vec![
+                                f.caption.clone().into(),
+                                f.name.clone().into(),
+                                if f.enabled { t!("Ativado") } else { t!("Desativado") }.into(),
+                            ]
+                        }).collect();
+                        table(
+                            "features",
+                            t!("Recursos do Windows"),
+                            &[(t!("Nome"), 0.), (t!("Identificação"), 240.), (t!("Estado"), 110.)],
+                            rows,
+                            at,
+                            pick(cx, Act::ChooseProgram),
+                        ).into_any_element()
+                    }),
+                };
+                (body, button)
             }
         };
         let busy = this.busy.is_some().then(|| h_flex().gap(space::SM).child(Spinner::new(t!("Trabalhando"))).child(muted(t!("Trabalhando. O instalador pode pedir algo em outra janela."), cx)));

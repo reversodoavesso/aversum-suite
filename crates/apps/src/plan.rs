@@ -109,6 +109,31 @@ pub fn days(start: Date, rule: Option<&Rule>, from: Date, to: Date) -> Vec<Date>
     found
 }
 
+/// A named task list (To Do parity).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskList {
+    pub id: u32,
+    pub name: String,
+}
+
+/// A step inside a task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subtask {
+    pub id: u32,
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// Which subset of tasks the "A fazer" view displays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaskFilter {
+    #[default]
+    All,
+    Important,
+    List(u32),
+}
+
 /// Something of the user's own. With an hour it is an event, without one something to do.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -126,11 +151,24 @@ pub struct Item {
     /// The last day it was done for. One without a day has the day on which it was done.
     #[serde(default, with = "iso")]
     pub done: Option<Date>,
+    /// Optional task list id.
+    #[serde(default)]
+    pub list: Option<u32>,
+    /// Ordered checklist steps inside a task.
+    #[serde(default)]
+    pub subtasks: Vec<Subtask>,
+    /// Highlighted / starred priority task.
+    #[serde(default)]
+    pub important: bool,
 }
 
 impl Item {
     pub fn is_task(&self) -> bool {
         self.minute.is_none()
+    }
+
+    pub fn is_done_on(&self, day: Date) -> bool {
+        self.is_done(day)
     }
 
     fn is_done(&self, day: Date) -> bool {
@@ -169,6 +207,7 @@ pub struct Entry {
 #[serde(default)]
 pub struct Book {
     pub items: Vec<Item>,
+    pub lists: Vec<TaskList>,
     pub followed: Vec<Followed>,
     /// Minutes before an event that it is told. None: never.
     pub warn: Option<u16>,
@@ -178,7 +217,7 @@ pub struct Book {
 
 impl Default for Book {
     fn default() -> Self {
-        Self { items: Vec::new(), followed: Vec::new(), warn: Some(10), told: 0 }
+        Self { items: Vec::new(), lists: Vec::new(), followed: Vec::new(), warn: Some(10), told: 0 }
     }
 }
 
@@ -213,9 +252,17 @@ impl Book {
         Ok((book, out))
     }
 
-    /// An id that neither an item nor a calendar has.
+    /// An id that neither an item, a list, a subtask nor a calendar has.
     pub fn free_id(&self) -> u32 {
-        self.items.iter().map(|i| i.id).chain(self.followed.iter().map(|f| f.id)).max().unwrap_or(0) + 1
+        self.items
+            .iter()
+            .map(|i| i.id)
+            .chain(self.items.iter().flat_map(|i| i.subtasks.iter().map(|s| s.id)))
+            .chain(self.lists.iter().map(|l| l.id))
+            .chain(self.followed.iter().map(|f| f.id))
+            .max()
+            .unwrap_or(0)
+            + 1
     }
 }
 
@@ -266,8 +313,28 @@ impl Plan {
             .filter(|i| i.is_task() && i.rule.is_none() && i.day.is_none_or(|d| d < today))
             // What was done today stays in sight until the day ends.
             .filter(|i| i.done.is_none_or(|d| d == today)).collect();
-        all.sort_by_key(|i| (i.done.is_some(), i.day.is_none(), i.day, i.id));
+        all.sort_by_key(|i| (i.done.is_some(), !i.important, i.day.is_none(), i.day, i.id));
         all
+    }
+
+    /// Tasks matching `filter` for the To Do view (undated, overdue, upcoming, and recurring tasks).
+    pub fn tasks_for(&self, today: Date, filter: TaskFilter) -> Vec<&Item> {
+        let mut all: Vec<_> = self.book.items.iter()
+            .filter(|i| i.is_task())
+            .filter(|i| match filter {
+                TaskFilter::All => true,
+                TaskFilter::Important => i.important,
+                TaskFilter::List(id) => i.list == Some(id),
+            })
+            .filter(|i| i.rule.is_some() || i.done.is_none_or(|d| d >= today))
+            .collect();
+        all.sort_by_key(|i| (i.is_done(today), !i.important, i.day.is_none(), i.day, i.id));
+        all
+    }
+
+    /// Count of incomplete tasks in `filter` on `today`, for sidebar badges.
+    pub fn open_task_count(&self, today: Date, filter: TaskFilter) -> usize {
+        self.tasks_for(today, filter).into_iter().filter(|i| !i.is_done(today)).count()
     }
 
     /// The days of a month that have something, with the days beside it that a page of the calendar shows. What is on every day marks none.
@@ -492,7 +559,7 @@ mod tests {
     }
 
     fn item(id: u32, day: Option<&str>, minute: Option<u16>) -> Item {
-        Item { id, title: format!("i{id}"), day: day.map(d), minute, until: None, rule: None, done: None }
+        Item { id, title: format!("i{id}"), day: day.map(d), minute, until: None, rule: None, done: None, list: None, subtasks: Vec::new(), important: false }
     }
 
     #[test]
@@ -549,5 +616,40 @@ mod tests {
         }
         assert_eq!(count(), 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_plan_json_loads_with_todo_defaults() {
+        let raw = r#"{"items":[{"id":1,"title":"Comprar pão"}],"followed":[],"warn":10,"told":0}"#;
+        let book: Book = serde_json::from_str(raw).unwrap();
+        assert!(book.lists.is_empty());
+        assert_eq!(book.items.len(), 1);
+        assert_eq!(book.items[0].list, None);
+        assert!(book.items[0].subtasks.is_empty());
+        assert!(!book.items[0].important);
+    }
+
+    #[test]
+    fn tasks_filter_by_list_priority_and_recurrence() {
+        let today = d("2026-12-26");
+        let mut plan = Plan::default();
+        plan.book.lists = vec![TaskList { id: 10, name: "Compras".into() }];
+        let mut starred = item(1, None, None);
+        starred.important = true;
+        let mut listed = item(2, None, None);
+        listed.list = Some(10);
+        let mut daily = item(3, Some("2026-12-26"), None);
+        daily.rule = Some(Rule::every(Unit::Day));
+        let mut done_old = item(4, None, None);
+        done_old.done = Some(d("2026-12-20"));
+        let event = item(5, Some("2026-12-26"), Some(900));
+        plan.book.items = vec![listed, daily, starred, done_old, event];
+
+        let all_ids: Vec<u32> = plan.tasks_for(today, TaskFilter::All).into_iter().map(|i| i.id).collect();
+        assert_eq!(all_ids, vec![1, 3, 2], "important first, then dated tasks before undated; old done and events excluded");
+        assert_eq!(plan.open_task_count(today, TaskFilter::All), 3);
+        assert_eq!(plan.tasks_for(today, TaskFilter::Important).into_iter().map(|i| i.id).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(plan.tasks_for(today, TaskFilter::List(10)).into_iter().map(|i| i.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(plan.between(today, today).len(), 2, "recurring task and event both appear on calendar");
     }
 }

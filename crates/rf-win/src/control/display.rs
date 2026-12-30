@@ -234,6 +234,52 @@ pub fn set_scale(device: &str, to: usize) -> Result<(), String> {
     }
 }
 
+/// Lists installed ICC/ICM color profile filenames from Windows' color directory, sorted.
+pub fn installed_color_profiles() -> Vec<String> {
+    let dir = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join(r"System32\spool\drivers\color");
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let lower = name.to_ascii_lowercase();
+            (lower.ends_with(".icc") || lower.ends_with(".icm")).then_some(name)
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names
+}
+
+/// Projection mode for `Win+P` / [`set_topology`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Topology {
+    Internal,
+    Clone,
+    Extend,
+    External,
+}
+
+/// Applies a display projection topology (`SetDisplayConfig`).
+pub fn set_topology(mode: Topology) -> Result<(), String> {
+    use windows::Win32::Devices::Display::{
+        SDC_APPLY, SDC_TOPOLOGY_CLONE, SDC_TOPOLOGY_EXTEND, SDC_TOPOLOGY_EXTERNAL,
+        SDC_TOPOLOGY_INTERNAL, SetDisplayConfig,
+    };
+    let flag = match mode {
+        Topology::Internal => SDC_TOPOLOGY_INTERNAL,
+        Topology::Clone => SDC_TOPOLOGY_CLONE,
+        Topology::Extend => SDC_TOPOLOGY_EXTEND,
+        Topology::External => SDC_TOPOLOGY_EXTERNAL,
+    };
+    // SAFETY: topology-only call passes no path or mode arrays.
+    let code = unsafe { SetDisplayConfig(None, None, SDC_APPLY | flag) };
+    if code == 0 { Ok(()) } else { Err(format!("SetDisplayConfig failed ({code})")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +313,15 @@ mod tests {
         for m in monitors() {
             assert!(m.modes.contains(&m.mode) && !m.device.is_empty(), "{m:?}");
             assert!(m.scale.is_none_or(|s| s.now < s.choices.len() && s.recommended < s.choices.len()));
+        }
+    }
+
+    #[test]
+    fn color_profiles_can_be_listed() {
+        let profiles = installed_color_profiles();
+        for p in &profiles {
+            let lower = p.to_ascii_lowercase();
+            assert!(lower.ends_with(".icc") || lower.ends_with(".icm"), "{p}");
         }
     }
 }

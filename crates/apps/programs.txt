@@ -18,6 +18,7 @@ planner | {} Planner.exe | {} Calendário | calendar-days | Calendário
 nearby | {} Nearby.exe | {} Enviar por perto | send | Enviar por perto
 draw | {} Draw.exe | {} Desenho | paintbrush | Desenho
 camera | {} Camera.exe | {} Câmera | camera | Câmera
+capture | {} Capture.exe | {} Captura | scissors | Captura
 settings | {} Settings.exe | {} Ajustes | sliders-horizontal | Ajustes
 lock | {}.scr | {} Lock | lock | -
 notes | {} Notes.exe | {} Notas | file-pen | Notas

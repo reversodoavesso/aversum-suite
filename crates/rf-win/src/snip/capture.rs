@@ -99,6 +99,19 @@ fn grab(screen: windows::Win32::Graphics::Gdi::HDC, r: Rect) -> Result<Frame, St
     }
 }
 
+/// Copies one rectangle of the virtual screen into a [`Frame`]. Blocks for the time the copy takes: call from a worker thread.
+pub fn capture_rect(rect: Rect) -> Result<Frame, String> {
+    let screen = unsafe { GetDC(None) };
+    if screen.is_invalid() {
+        return Err("GetDC".to_string());
+    }
+    let out = grab(screen, rect);
+    unsafe {
+        ReleaseDC(None, screen);
+    }
+    out
+}
+
 /// Every monitor, at this moment, at its own physical size. Blocks for the time the copy takes: call it from a worker thread.
 pub fn capture_screen() -> Result<(Shot, Vec<Monitor>, Duration), String> {
     let started = Instant::now();

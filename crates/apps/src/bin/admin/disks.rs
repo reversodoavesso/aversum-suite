@@ -64,10 +64,26 @@ impl Admin {
                 });
                 let chosen = self.part.filter(|p| p.0 == number).map(|p| p.1);
                 let more = chosen.and_then(|i| pieces.get(i)).map(|(size, part)| match part {
-                    None => muted(tf!("{} sem partição", size_text(*size)), cx),
+                    None => muted(tf!("{} sem partição", size_text(*size)), cx).into_any_element(),
                     Some(p) => {
                         let volume = p.volume.as_ref().map(|v| tf!(", {}, {} livres de {}", v.fs, size_text(v.free), size_text(v.total))).unwrap_or_default();
-                        muted(tf!("Partição {}, {}{volume}", p.number, kind(p.kind)), cx)
+                        let label = muted(tf!("Partição {}, {}{volume}", p.number, kind(p.kind)), cx);
+                        if let Some(v) = &p.volume {
+                            let letter = v.letter;
+                            h_flex()
+                                .gap(space::SM)
+                                .items_center()
+                                .child(label.flex_1())
+                                .child(
+                                    Button::new(("optimize", letter as usize), t!("Otimizar / TRIM"))
+                                        .icon(IconName::Sparkles)
+                                        .disabled(self.busy)
+                                        .on_click(press(cx, Act::OptimizeVolume { letter })),
+                                )
+                                .into_any_element()
+                        } else {
+                            label.into_any_element()
+                        }
                     }
                 });
                 card(cx).gap(space::SM)

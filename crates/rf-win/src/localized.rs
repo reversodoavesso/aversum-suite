@@ -137,7 +137,7 @@ fn resource_name(ini: &str) -> Option<String> {
 
 /// "@%SystemRoot%\system32\shell32.dll,-21813" → the string in the user's UI language; a
 /// plain value is used as is.
-fn resolve(res: &str) -> Option<Arc<str>> {
+pub(crate) fn resolve(res: &str) -> Option<Arc<str>> {
     if !res.starts_with('@') {
         return Some(res.into());
     }

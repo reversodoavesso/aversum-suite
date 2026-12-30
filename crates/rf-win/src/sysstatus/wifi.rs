@@ -36,7 +36,7 @@ use windows::Win32::NetworkManagement::WiFi::{
     WLAN_INTERFACE_INFO, WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE, WlanCloseHandle, WlanConnect, WlanDisconnect,
     WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanRegisterNotification, WlanScan, dot11_BSS_type_infrastructure, wlan_connection_mode_discovery_unsecure,
     wlan_connection_mode_profile, wlan_interface_state_connected, WLAN_BSS_ENTRY, WLAN_BSS_LIST, WLAN_CONNECTION_ATTRIBUTES, WlanGetNetworkBssList, WlanQueryInterface,
-    wlan_intf_opcode_current_connection, WLAN_INTERFACE_CAPABILITY, WlanGetInterfaceCapability,
+    wlan_intf_opcode_current_connection, WLAN_INTERFACE_CAPABILITY, WlanGetInterfaceCapability, WLAN_PROFILE_INFO, WLAN_PROFILE_INFO_LIST, WlanGetProfileList,
 };
 use windows::core::{GUID, PCWSTR};
 
@@ -638,6 +638,80 @@ pub fn join(ssid: &str, password: Option<&str>) -> Result<(), String> {
         Some(password) => connect_with_password_blocking(ssid, password, true),
         None => connect_blocking(ssid),
     }
+}
+
+/// Lists all saved Wi-Fi profile names across all wireless interfaces.
+pub fn saved_profiles() -> Vec<String> {
+    let Some(wlan) = Wlan::open() else { return Vec::new() };
+    let mut if_list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+    if unsafe { WlanEnumInterfaces(wlan.0, None, &mut if_list) } != 0 || if_list.is_null() {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    unsafe {
+        let interfaces: &[WLAN_INTERFACE_INFO] =
+            std::slice::from_raw_parts((*if_list).InterfaceInfo.as_ptr(), (*if_list).dwNumberOfItems as usize);
+        for iface in interfaces {
+            let mut plist: *mut WLAN_PROFILE_INFO_LIST = std::ptr::null_mut();
+            if WlanGetProfileList(wlan.0, &iface.InterfaceGuid, None, &mut plist) == 0 && !plist.is_null() {
+                let items: &[WLAN_PROFILE_INFO] =
+                    std::slice::from_raw_parts((*plist).ProfileInfo.as_ptr(), (*plist).dwNumberOfItems as usize);
+                for info in items {
+                    let name = wide_text(&info.strProfileName);
+                    if !name.is_empty() && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                WlanFreeMemory(plist as *const c_void);
+            }
+        }
+        WlanFreeMemory(if_list as *const c_void);
+    }
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    names
+}
+
+/// Deletes a saved Wi-Fi profile from wireless interfaces (with `netsh` fallback if access is denied).
+pub fn forget_profile(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.chars().any(|c| c == '"' || c.is_control()) {
+        return Err("invalid profile name".into());
+    }
+    let mut deleted = false;
+    let mut denied = false;
+    if let Some(wlan) = Wlan::open() {
+        let mut if_list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if unsafe { WlanEnumInterfaces(wlan.0, None, &mut if_list) } == 0 && !if_list.is_null() {
+            let wname = crate::wide::wide(name);
+            unsafe {
+                let interfaces: &[WLAN_INTERFACE_INFO] =
+                    std::slice::from_raw_parts((*if_list).InterfaceInfo.as_ptr(), (*if_list).dwNumberOfItems as usize);
+                for iface in interfaces {
+                    let code = WlanDeleteProfile(wlan.0, &iface.InterfaceGuid, PCWSTR(wname.as_ptr()), None);
+                    if code == 0 {
+                        deleted = true;
+                    } else if code == ERROR_ACCESS_DENIED.0 {
+                        denied = true;
+                    }
+                }
+                WlanFreeMemory(if_list as *const c_void);
+            }
+        }
+    }
+    if deleted {
+        return Ok(());
+    }
+    if denied {
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new("netsh")
+            .args(["wlan", "delete", "profile", &format!("name={name}")])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+    }
+    Err(format!("could not delete Wi-Fi profile: {name}"))
 }
 
 /// The user chose the connected network: asks Windows to leave it.

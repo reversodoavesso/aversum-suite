@@ -25,12 +25,72 @@ pub fn decide(disabled: Option<u32>, choice: Option<&str>) -> Arrival {
     }
 }
 
+/// What the user chose for removable drives (`StorageOnArrival`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovableChoice {
+    Ask,
+    OpenFolder,
+    Nothing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoPlayState {
+    pub enabled: bool,
+    pub removable: RemovableChoice,
+}
+
+const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
+const CHOSEN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers\UserChosenExecuteHandlers";
+
+pub fn parse_removable(choice: Option<&str>) -> RemovableChoice {
+    match choice.map(str::trim) {
+        Some(c) if c.eq_ignore_ascii_case("MSOpenFolder") => RemovableChoice::OpenFolder,
+        Some(c) if c.eq_ignore_ascii_case("MSTakeNoAction") => RemovableChoice::Nothing,
+        _ => RemovableChoice::Ask,
+    }
+}
+
+/// Reads the user's AutoPlay state for the settings UI.
+pub fn read_state() -> AutoPlayState {
+    let disabled = windows_registry::CURRENT_USER
+        .open(KEY)
+        .ok()
+        .and_then(|k| k.get_u32("DisableAutoplay").ok());
+    let choice = windows_registry::CURRENT_USER
+        .open(CHOSEN_KEY)
+        .ok()
+        .and_then(|k| k.get_string("StorageOnArrival").ok());
+    AutoPlayState {
+        enabled: disabled != Some(1),
+        removable: parse_removable(choice.as_deref()),
+    }
+}
+
+/// Enables or disables AutoPlay for the current user.
+pub fn write_enabled(enabled: bool) -> Result<(), String> {
+    let key = windows_registry::CURRENT_USER.create(KEY).map_err(|e| e.to_string())?;
+    key.set_u32("DisableAutoplay", u32::from(!enabled)).map_err(|e| e.to_string())
+}
+
+/// Sets the default AutoPlay action for removable drives.
+pub fn write_removable(choice: RemovableChoice) -> Result<(), String> {
+    let key = windows_registry::CURRENT_USER.create(CHOSEN_KEY).map_err(|e| e.to_string())?;
+    match choice {
+        RemovableChoice::Ask => {
+            // Removing the chosen handler restores "Ask me every time".
+            let _ = key.remove_value("StorageOnArrival");
+            Ok(())
+        }
+        RemovableChoice::OpenFolder => key.set_string("StorageOnArrival", "MSOpenFolder").map_err(|e| e.to_string()),
+        RemovableChoice::Nothing => key.set_string("StorageOnArrival", "MSTakeNoAction").map_err(|e| e.to_string()),
+    }
+}
+
 /// Reads the user's AutoPlay setting and decides.
 pub fn on_removable_arrival() -> Arrival {
-    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers";
     let disabled = windows_registry::CURRENT_USER.open(KEY).ok().and_then(|k| k.get_u32("DisableAutoplay").ok());
     let choice = windows_registry::CURRENT_USER
-        .open(format!(r"{KEY}\UserChosenExecuteHandlers"))
+        .open(CHOSEN_KEY)
         .ok()
         .and_then(|k| k.get_string("StorageOnArrival").ok());
     decide(disabled, choice.as_deref())
@@ -49,5 +109,10 @@ mod tests {
         assert_eq!(decide(Some(0), Some("MSOpenFolder")), Arrival::OpenDrive);
         assert_eq!(decide(None, None), Arrival::OpenDrive, "ask every time: the drive is opened");
         assert_eq!(decide(Some(0), Some("SomeVendorImport")), Arrival::OpenDrive);
+        assert_eq!(parse_removable(None), RemovableChoice::Ask);
+        assert_eq!(parse_removable(Some("MSOpenFolder")), RemovableChoice::OpenFolder);
+        assert_eq!(parse_removable(Some("msopenfolder")), RemovableChoice::OpenFolder);
+        assert_eq!(parse_removable(Some("MSTakeNoAction")), RemovableChoice::Nothing);
+        assert_eq!(parse_removable(Some("Other")), RemovableChoice::Ask);
     }
 }

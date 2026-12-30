@@ -4,8 +4,17 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+    TH32CS_SNAPMODULE32,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessTimes, IsProcessCritical, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcessId,
+    GetPriorityClass, GetProcessTimes, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS,
+    IsProcessCritical, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, SetPriorityClass,
+    TerminateProcess,
 };
 
 /// One process at one moment. The times and the transfers are totals since it started.
@@ -61,6 +70,7 @@ struct Raw {
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtQuerySystemInformation(class: u32, out: *mut c_void, room: u32, wrote: *mut u32) -> i32;
+    fn NtQueryInformationProcess(process: HANDLE, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
 }
 
 const PROCESSES: u32 = 5;
@@ -187,6 +197,176 @@ pub fn end(pid: u32, started: i64) -> Ended {
     }
 }
 
+/// Process priority classes exposed in the UI (omits `REALTIME_PRIORITY_CLASS` for safety).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 5] = [
+        Priority::Idle,
+        Priority::BelowNormal,
+        Priority::Normal,
+        Priority::AboveNormal,
+        Priority::High,
+    ];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessInspect {
+    pub pid: u32,
+    pub started: i64,
+    pub priority: Option<Priority>,
+    pub command_line: Option<String>,
+    pub modules: Vec<String>,
+}
+
+pub fn priority(pid: u32) -> Option<Priority> {
+    if pid <= 4 {
+        return None;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let class = GetPriorityClass(h);
+        let _ = CloseHandle(h);
+        match class {
+            x if x == IDLE_PRIORITY_CLASS.0 => Some(Priority::Idle),
+            x if x == BELOW_NORMAL_PRIORITY_CLASS.0 => Some(Priority::BelowNormal),
+            x if x == NORMAL_PRIORITY_CLASS.0 => Some(Priority::Normal),
+            x if x == ABOVE_NORMAL_PRIORITY_CLASS.0 => Some(Priority::AboveNormal),
+            x if x == HIGH_PRIORITY_CLASS.0 => Some(Priority::High),
+            _ => None,
+        }
+    }
+}
+
+pub fn set_priority(pid: u32, started: i64, priority: Priority) -> Result<(), String> {
+    if pid <= 4 {
+        return Err("cannot change system process priority".into());
+    }
+    let class = match priority {
+        Priority::Idle => IDLE_PRIORITY_CLASS,
+        Priority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+        Priority::Normal => NORMAL_PRIORITY_CLASS,
+        Priority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+        Priority::High => HIGH_PRIORITY_CLASS,
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .map_err(|e| e.to_string())?;
+        let res = if started_of(h) != Some(started) {
+            Err("process no longer matches start time".into())
+        } else {
+            SetPriorityClass(h, class).map_err(|e| e.to_string())
+        };
+        let _ = CloseHandle(h);
+        res
+    }
+}
+
+/// Reads a 64-bit process's command line from its PEB (`ProcessParameters->CommandLine`).
+pub fn command_line(pid: u32) -> Option<String> {
+    if pid <= 4 {
+        return None;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct Basic {
+        exit_status: isize,
+        peb: usize,
+        affinity: usize,
+        priority: isize,
+        pid: usize,
+        parent: usize,
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
+        let read = |at: usize, buf: *mut c_void, len: usize| {
+            let mut got = 0usize;
+            ReadProcessMemory(h, at as *const _, buf, len, Some(&mut got)).is_ok() && got == len
+        };
+        let out = (|| {
+            let mut b = Basic::default();
+            let mut ret = 0u32;
+            if NtQueryInformationProcess(
+                h,
+                0,
+                (&mut b as *mut Basic).cast(),
+                size_of::<Basic>() as u32,
+                &mut ret,
+            ) != 0
+                || b.peb == 0
+            {
+                return None;
+            }
+            let mut params = 0usize;
+            if !read(b.peb + 0x20, (&mut params as *mut usize).cast(), 8) || params == 0 {
+                return None;
+            }
+            let (mut len, mut buf) = (0u16, 0usize);
+            if !read(params + 0x70, (&mut len as *mut u16).cast(), 2)
+                || !read(params + 0x78, (&mut buf as *mut usize).cast(), 8)
+                || len == 0
+                || len % 2 != 0
+                || len > 32_768
+                || buf == 0
+            {
+                return None;
+            }
+            let mut text = vec![0u16; (len / 2) as usize];
+            read(buf, text.as_mut_ptr().cast(), len as usize)
+                .then(|| String::from_utf16_lossy(&text))
+        })();
+        let _ = CloseHandle(h);
+        out
+    }
+}
+
+/// Lists loaded module filenames (`szModule`), deduplicated and sorted case-insensitively, capped at `limit`.
+pub fn modules(pid: u32, limit: usize) -> Vec<String> {
+    if pid <= 4 || limit == 0 {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) else {
+            return names;
+        };
+        let mut entry = MODULEENTRY32W {
+            dwSize: size_of::<MODULEENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Module32FirstW(snap, &mut entry).is_ok();
+        while more {
+            let n = entry.szModule.iter().position(|&c| c == 0).unwrap_or(entry.szModule.len());
+            let name = String::from_utf16_lossy(&entry.szModule[..n]);
+            if !name.is_empty() && !names.iter().any(|e: &String| e.eq_ignore_ascii_case(&name)) {
+                names.push(name);
+            }
+            more = Module32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    names.sort_by_key(|n| n.to_ascii_lowercase());
+    names.truncate(limit);
+    names
+}
+
+pub fn inspect(pid: u32, started: i64) -> ProcessInspect {
+    ProcessInspect {
+        pid,
+        started,
+        priority: priority(pid),
+        command_line: command_line(pid),
+        modules: modules(pid, 64),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +403,14 @@ mod tests {
         assert_eq!(end(p.pid, p.started), Ended::Done);
         assert_eq!(child.wait().unwrap().code(), Some(1));
         assert_eq!((end(4, 0), end(std::process::id(), 0)), (Ended::Critical, Ended::Critical));
+    }
+
+    #[test]
+    fn inspect_current_process_reads_priority_cmdline_and_modules() {
+        let p = me(&read());
+        let info = inspect(p.pid, p.started);
+        assert!(info.priority.is_some());
+        assert!(info.command_line.is_some_and(|c| !c.is_empty()));
+        assert!(!info.modules.is_empty());
     }
 }

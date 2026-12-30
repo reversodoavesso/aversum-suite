@@ -5,11 +5,16 @@
 #[macro_use]
 extern crate lang;
 
+mod certificates;
+mod credentials;
 mod devices;
 mod disks;
 mod events;
+mod firewall;
 mod registry;
 mod schedule;
+mod system;
+mod users;
 
 use gpui::AnyElement;
 use kit::{Split, card, tokens::typography};
@@ -28,10 +33,40 @@ acts! {
     // Disks
     Disks,
     SelectPart { disk: u32, part: usize },
+    OptimizeVolume { letter: char },
+    // System
+    SystemView(usize),
+    AddPathEntry,
+    MovePathEntry { index: usize, up: bool },
+    RemovePathEntry(usize),
+    SaveEnvVar,
+    DeleteEnvVar { name: String },
+    UndoEnv,
+    CopySystemReport,
+    // Firewall & hosts
+    FirewallView(usize),
+    FirewallDir(usize),
+    SetFirewallProfile { profile: usize, on: bool },
+    AddHostEntry,
+    ToggleHostEntry(usize),
+    RemoveHostEntry(usize),
+    UndoHosts,
     // Events
     Events,
+    EventsView(usize),
     Hours(usize),
     Worst(usize),
+    // Credentials
+    SaveCredential,
+    DeleteCredential { target: String, kind: u32 },
+    // Certificates
+    CertScope(usize),
+    CertStore(usize),
+    ImportCert,
+    DeleteCert { thumbprint: String },
+    // Users
+    UsersView(usize),
+    SetUserEnabled { name: String, on: bool },
     // Registry
     OpenKey { key: String },
     ReadKey { key: String },
@@ -44,12 +79,17 @@ acts! {
     RunTask { path: String },
 }
 
-const PAGES: [(&str, &str, IconName); 5] = [
+const PAGES: [(&str, &str, IconName); 10] = [
     ("devices", m!("Dispositivos"), IconName::Cpu),
     ("disks", m!("Discos"), IconName::HardDrive),
     ("events", m!("Eventos"), IconName::ScrollText),
     ("registry", m!("Registro"), IconName::FolderTree),
     ("schedule", m!("Tarefas agendadas"), IconName::CalendarClock),
+    ("system", m!("Sistema"), IconName::Monitor),
+    ("firewall", m!("Firewall e rede"), IconName::Lock),
+    ("credentials", m!("Credenciais"), IconName::Lock),
+    ("certificates", m!("Certificados"), IconName::BadgeCheck),
+    ("users", m!("Usuários locais"), IconName::Users),
 ];
 
 pub struct Admin {
@@ -67,10 +107,16 @@ pub struct Admin {
     disks: Feed<Vec<admin::disks::Disk>>,
     part: Option<(u32, usize)>,
     events: Feed<Vec<admin::events::Event>>,
+    events_view: usize,
     hours: usize,
     worst: usize,
     registry: registry::Registry,
     tasks: Feed<Vec<admin::schedule::Task>>,
+    system: system::SystemState,
+    firewall: firewall::FirewallState,
+    credentials: credentials::CredentialsState,
+    certificates: certificates::CertificatesState,
+    users: users::UsersState,
     _subscriptions: [gpui::Subscription; 2],
 }
 
@@ -91,6 +137,11 @@ impl Admin {
             "disks" => job(cx, admin::disks::read, |this, all, _| this.disks = Feed::Ready(all)),
             "events" => self.read_events(cx),
             "registry" => self.read_key(window, cx),
+            "system" => self.read_system(cx),
+            "firewall" => self.read_firewall(cx),
+            "credentials" => self.read_credentials(cx),
+            "certificates" => self.read_certificates(cx),
+            "users" => self.read_users(cx),
             _ => job(cx, admin::schedule::read, |this, all, _| this.tasks = match all {
                 Ok(all) => Feed::Ready(all),
                 Err(e) => {
@@ -211,11 +262,43 @@ impl Part for Admin {
             Command::reaches("enable-task", "Turns a scheduled task on or off", m!("Uma tarefa agendada será ligada ou desligada.")).with(r#"{"path":"\\Backup","on":false}"#),
             Command::reaches("run-task", "Runs a scheduled task now", m!("Uma tarefa agendada será executada agora.")).with(r#"{"path":"\\Backup"}"#).each_time(),
         ])
+        .own(&[
+            "optimize-volume",
+            "system-view",
+            "add-path-entry",
+            "move-path-entry",
+            "remove-path-entry",
+            "save-env-var",
+            "delete-env-var",
+            "undo-env",
+            "copy-system-report",
+            "firewall-view",
+            "firewall-dir",
+            "set-firewall-profile",
+            "add-host-entry",
+            "toggle-host-entry",
+            "remove-host-entry",
+            "undo-hosts",
+            "events-view",
+            "save-credential",
+            "delete-credential",
+            "cert-scope",
+            "cert-store",
+            "import-cert",
+            "delete-cert",
+            "users-view",
+            "set-user-enabled",
+        ])
         .built();
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = text_field(t!("Buscar"), window, cx);
         let registry = registry::Registry::new(window, cx);
+        let system = system::SystemState::new(window, cx);
+        let firewall = firewall::FirewallState::new(window, cx);
+        let credentials = credentials::CredentialsState::new(window, cx);
+        let certificates = certificates::CertificatesState::default();
+        let users = users::UsersState::default();
         let _subscriptions = [
             cx.observe(&search, |this: &mut Self, _, cx| {
                 this.selected = None;
@@ -225,7 +308,7 @@ impl Part for Admin {
         ];
         Self {
             search, page: 0, side: 220., selected: None, asked: HashSet::new(), busy: false, devices: Feed::Loading, disks: Feed::Loading, part: None, events: Feed::Loading,
-            hours: 0, worst: 1, registry, tasks: Feed::Loading, _subscriptions,
+            events_view: 0, hours: 0, worst: 1, registry, tasks: Feed::Loading, system, firewall, credentials, certificates, users, _subscriptions,
         }
     }
 
@@ -281,11 +364,25 @@ impl Part for Admin {
             }
             Act::Side(width) => self.side = width,
             Act::Select(row) => {
+                if self.page_id() == "system" {
+                    self.system_select(row, window, cx);
+                    return done();
+                }
                 self.selected = match self.page_id() {
                     "devices" => self.shown_devices(cx).get(row).map(|d| d.id.clone()),
                     "events" => Some(row.to_string()),
                     "registry" => self.registry.name_of(row),
                     "schedule" => self.shown_tasks(cx).get(row).map(|t| t.path.clone()),
+                    "firewall" => self.shown_rules(cx).get(row).map(|r| r.id.clone()),
+                    "credentials" => self.shown_credentials(cx).get(row).map(|c| c.target.clone()),
+                    "certificates" => self.shown_certificates(cx).get(row).map(|c| c.thumbprint.clone()),
+                    "users" => {
+                        if self.users.view == 0 {
+                            self.shown_users(cx).get(row).map(|u| u.name.clone())
+                        } else {
+                            self.shown_groups(cx).get(row).map(|g| g.name.clone())
+                        }
+                    }
                     _ => None,
                 };
                 if self.page_id() == "registry" {
@@ -298,6 +395,13 @@ impl Part for Admin {
             Act::EnableDevice { id, on } => return self.change(window, cx, move || admin::devices::switch(&id, on)),
             Act::Disks => return told(&self.disks, |all| disks::told(all)).unwrap_or_else(|| self.still_reading("disks", window, cx)),
             Act::SelectPart { disk, part } => self.part = Some((disk, part)),
+            Act::OptimizeVolume { letter } => return self.change(window, cx, move || admin::disks::optimize_volume(letter)),
+            Act::SystemView(_) | Act::AddPathEntry | Act::MovePathEntry { .. } | Act::RemovePathEntry(_) | Act::SaveEnvVar | Act::DeleteEnvVar { .. } | Act::UndoEnv | Act::CopySystemReport => {
+                return self.system_act(act, window, cx);
+            }
+            Act::FirewallView(_) | Act::FirewallDir(_) | Act::SetFirewallProfile { .. } | Act::AddHostEntry | Act::ToggleHostEntry(_) | Act::RemoveHostEntry(_) | Act::UndoHosts => {
+                return self.firewall_act(act, window, cx);
+            }
             Act::Events => return told(&self.events, |all| all.iter().map(|e| serde_json::json!({ "at": e.at, "level": format!("{:?}", e.level), "source": e.source, "number": e.number, "text": e.text })).collect())
                 .unwrap_or_else(|| self.still_reading("events", window, cx)),
             Act::Hours(i) => {
@@ -308,6 +412,17 @@ impl Part for Admin {
                 self.worst = i;
                 self.read_events(cx);
             }
+            Act::EventsView(v) => {
+                self.events_view = v.min(1);
+                if self.events_view == 1 {
+                    self.worst = 2; // Load all levels so updates are included in Reliability timeline.
+                    self.hours = self.hours.max(2); // Default at least 30 days.
+                    self.read_events(cx);
+                }
+            }
+            Act::SaveCredential | Act::DeleteCredential { .. } => return self.credentials_act(act, window, cx),
+            Act::CertScope(_) | Act::CertStore(_) | Act::ImportCert | Act::DeleteCert { .. } => return self.certificates_act(act, window, cx),
+            Act::UsersView(_) | Act::SetUserEnabled { .. } => return self.users_act(act, window, cx),
             Act::OpenKey { .. } | Act::ReadKey { .. } | Act::FindInKey { .. } | Act::WriteValue { .. } | Act::UndoValue => return self.registry_act(act, window, cx),
             Act::Tasks => return told(&self.tasks, |all| all.iter().map(|t| serde_json::json!({ "path": t.path, "on": t.on, "last": t.last, "next": t.next, "fine": t.fine })).collect())
                 .unwrap_or_else(|| self.still_reading("schedule", window, cx)),
@@ -332,6 +447,11 @@ impl Render for Admin {
             "disks" => self.disks_page(cx),
             "events" => self.events_page(cx),
             "registry" => self.registry_page(cx),
+            "system" => self.system_page(cx),
+            "firewall" => self.firewall_page(cx),
+            "credentials" => self.credentials_page(cx),
+            "certificates" => self.certificates_page(cx),
+            "users" => self.users_page(cx),
             _ => self.schedule_page(cx),
         };
         let main = column().child(head).children(body);

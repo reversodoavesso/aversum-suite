@@ -25,6 +25,10 @@ ignore = [
     # zbus: a message on D-Bus can cut a program off from it. Only on Linux: no program for Windows has it. There it carries the file
     # dialogs (ashpd, which can take 6.9) and what screen readers are told (accesskit_unix 0.24, held to 5.x). Goes when both can move
     { id = "RUSTSEC-2026-0724", reason = "Linux only, and a program loses dialogs at worst; accesskit_unix 0.24 holds zbus to 5.x" },
+    # zbus: Linux-only D-Bus transitive dependency (ashpd / accesskit_unix 0.24); not included in Windows builds
+    { id = "RUSTSEC-2026-0740", reason = "Linux only, not included in Windows builds; accesskit_unix 0.24 holds zbus to 5.x" },
+    # zvariant: Linux-only D-Bus transitive dependency pulled in by zbus; not included in Windows builds
+    { id = "RUSTSEC-2026-0741", reason = "Linux only, not included in Windows builds; pulled in by zbus" },
 ]
 
 [licenses]

@@ -146,10 +146,21 @@ fn open(cx: &mut App) -> gpui::Result<()> {
     Ok(())
 }
 
+fn open_settings() -> bool {
+    let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join(format!("{} Settings.exe", apps::SUITE)))) else {
+        return false;
+    };
+    exe.is_file() && std::process::Command::new(exe).arg("power").spawn().is_ok()
+}
+
 fn main() {
     match ask(std::env::args().nth(1).as_deref()) {
         Ask::Preview => {}
-        Ask::Settings => rf_win::single_instance::notice(apps::SUITE, t!("Esta proteção de tela não tem ajustes. Ela mostra o relógio, a data e a bateria sobre o seu papel de parede.")),
+        Ask::Settings => {
+            if !open_settings() {
+                rf_win::single_instance::notice(apps::SUITE, t!("Esta proteção de tela não tem ajustes. Ela mostra o relógio, a data e a bateria sobre o seu papel de parede."));
+            }
+        }
         Ask::Show => kit::run_many(|cx| {
             if let Err(e) = open(cx) {
                 eprintln!("the screen saver did not open: {e:#}");

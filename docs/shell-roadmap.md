@@ -108,6 +108,9 @@ Done when: a week of use without opening Windows' taskbar, Start, quick settings
 Virtual desktops need a choice. **Recommended:** groups of windows of our own, hidden and shown by the dock, because they do not
 break with a Windows update. Windows' own desktops stay reachable while Explorer runs.
 
+Items `2.7` and `2.8` consolidate into one unified `capture` app (screenshot, screen recording, OCR, and color picker): see
+[windows-utilities-roadmap.md](windows-utilities-roadmap.md).
+
 Done when: every row of the key table in `design/shell-gaps.md` has an answer of ours or a written reason for not having one.
 
 ## Phase 3: system utilities
@@ -125,7 +128,7 @@ running a whole app elevated.
 | 3.3c | Network: Wi-Fi, cable, VPN, proxy | | Done | The dock's Wi-Fi list. Cable, VPN and proxy stay with Windows | |
 | 3.3d | Bluetooth and devices: pairing, mouse, touchpad, keyboard | | Done | `control/input`, `bluetooth_list.rs`. The touchpad stays with Windows | |
 | 3.3e | Personalisation: wallpaper, light and dark, accent, lock screen, sounds | | Done | `control/picture`, `kit::style`. Lock screen and sounds stay with Windows | |
-| 3.3f | Power and battery | | Done | `control/power` | |
+| 3.3f | Power and battery (including lock screen timeout) | | Done | `control/power` | |
 | 3.3g | Date, language and keyboard layouts | | Done | Shown; changing them stays with Windows, which asks for an administrator | |
 | 3.3h | Notifications: do not disturb, and choices per app | | Done | `toasts/mute`, `control/notices` | |
 | 3.3i | About this PC, storage | | Done | `control/this_pc`, `drives` | |
@@ -134,6 +137,9 @@ running a whole app elevated.
 | 3.6 | Disk usage and duplicates | Storage cleaner | Done | `rf-app/src/disk_usage.rs`, `disk_dupes.rs` | |
 | 3.7 | Printers and queue | Print queue | Done | A page of `settings`, on `control/printers` | |
 | 3.8 | Accessibility: text size, contrast, less motion, start Windows' tools | Accessibility settings | Done | Contrast stays with Windows | |
+
+Classic Control Panel (`*.cpl`) parity in `settings`, `resmon`/`services.msc` expansion in `tasks`, and small absorptions into `fonts`,
+`planner`, `dock`, and `suitefiles` are planned in [windows-utilities-roadmap.md](windows-utilities-roadmap.md).
 
 Done when: a month of use where Windows' Settings opens only for the areas that stay with Windows.
 
@@ -214,14 +220,21 @@ Done, in one app: `admin`, on `rf_win::admin`.
 
 Used rarely and able to do damage. Windows' own can be opened from the launcher, so none of these blocks the goal.
 
-| Tool | Stands in for | First version |
+| Tool | Stands in for | State / scope |
 |---|---|---|
-| Disks | Disk Management | Read only |
-| Devices | Device Manager | Read, turn on and off |
-| Events | Event Viewer | Read only, with filters |
-| Registry | Registry Editor | Read and search; writing keeps a copy to undo |
-| Scheduled tasks | Task Scheduler | Read, turn on and off |
+| Disks | Disk Management, Optimize Drives | Done (read only); planned: TRIM (`dfrgui`), drive letters, removable format, BitLocker & Storage Spaces status |
+| Devices | Device Manager | Done (read, turn on and off) |
+| Events | Event Viewer, Reliability Monitor | Done (read only, with filters); planned: reliability timeline (`perfmon /rel`) |
+| Registry | Registry Editor | Done (read and search; writing keeps a copy to undo) |
+| Scheduled tasks | Task Scheduler | Done (read, turn on and off) |
+| System & Environment | `sysdm.cpl`, `msinfo32`, `msconfig` | Planned: `PATH` & env vars, PC rename, pagefile, boot config, restore points, system report |
+| Network & Firewall | `Firewall.cpl`, `WF.msc`, `fsmgmt.msc`, `hosts` | Planned: firewall rules, safe `hosts` editor, SMB shares, routes & DNS |
+| Credentials | Credential Manager | Planned: generic and network credentials |
+| Certificates | `certmgr.msc`, `certlm.msc` | Planned: store inspection, expiry, import/remove |
+| Users & Groups | `lusrmgr.msc` | Planned: local accounts and groups |
 | Remote help and remote desktop | Quick Assist, Remote Desktop | Leave to Windows |
+
+Full breakdown and delivery order: [windows-utilities-roadmap.md](windows-utilities-roadmap.md).
 
 ## In every phase
 

@@ -33,6 +33,21 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Streams `path` through SHA-256 only (faster than computing all six digests) and returns lowercase hex.
+pub fn sha256(path: &Path) -> anyhow::Result<String> {
+    let mut f = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; BUF];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
 /// Hashes `path`. `progress(bytes_done, bytes_total)` is called after every 1 MiB chunk;
 /// `cancelled` is polled at the same points.
 pub fn compute(
@@ -136,6 +151,8 @@ mod tests {
         assert_eq!(calls.last().unwrap().0, (BUF * 2 + BUF / 2) as u64);
         let e = compute(&p, &mut |_, _| {}, &|| true).unwrap_err();
         assert!(e.downcast_ref::<Cancelled>().is_some());
+        std::fs::write(&p, b"abc").unwrap();
+        assert_eq!(sha256(&p).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         std::fs::remove_file(&p).unwrap();
     }
 }

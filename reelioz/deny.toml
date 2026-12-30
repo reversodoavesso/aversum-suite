@@ -37,6 +37,7 @@ ignore = [
     { id = "RUSTSEC-2026-0709", reason = "rquickjs 0.9 via rustypipe apenas no extrator nativo de downloads diretos do YouTube" },
     # Reelioz (2026-12-27): zbus vem do accesskit_unix, que so existe no Linux; `cargo tree` para o Windows nao o traz.
     { id = "RUSTSEC-2026-0724", reason = "somente Linux; nao entra no programa do Windows" },
+    { id = "RUSTSEC-2026-0740", reason = "somente Linux; nao entra no programa do Windows" },
 ]
 
 [licenses]

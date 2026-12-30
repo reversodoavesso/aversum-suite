@@ -1,14 +1,19 @@
 //! What the settings app reads and changes: each call is one value of Windows, kept by Windows, and needs no administrator.
 //! Everything here can take a moment: off the interface thread.
 
+pub mod cleanup;
 pub mod display;
+pub mod features;
+pub mod gamepad;
 pub mod input;
+pub mod network;
 pub mod notices;
 pub mod picture;
 pub mod power;
 pub mod printers;
 pub mod programs;
 pub mod this_pc;
+pub mod time;
 pub mod winget;
 
 #[cfg(test)]

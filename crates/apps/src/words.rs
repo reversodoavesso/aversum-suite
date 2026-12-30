@@ -485,7 +485,7 @@ mod tests {
     fn an_item_can_be_said_and_read_again() {
         for text in ["dentista amanhã às 15h", "reunião dia 3 das 14h às 16h30", "academia toda segunda e quarta às 7h", "\"filme de sexta às 20h\" sábado", "comprar pão", "luz todo dia 10", "ensaio a cada 2 semanas às 19h", "missa todo domingo às 10h"] {
             let t = read(text, NOW);
-            let item = Item { id: 1, title: t.title.clone(), day: t.day, minute: t.minute, until: t.until, rule: t.rule.clone(), done: None };
+            let item = Item { id: 1, title: t.title.clone(), day: t.day, minute: t.minute, until: t.until, rule: t.rule.clone(), done: None, list: None, subtasks: Vec::new(), important: false };
             assert_eq!(read(&say(&item), NOW), t, "{text}: {}", say(&item));
         }
     }

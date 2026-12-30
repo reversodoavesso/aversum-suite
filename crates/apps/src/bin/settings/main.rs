@@ -25,7 +25,17 @@ use gpui::{AnyElement, InteractiveElement};
 use kit::{Link, Spinner, Split, empty_state, setting_group, tokens::typography};
 use rf_win::{
     appvolume::MixerDevice,
-    control::{display::Monitor, input::Input, notices::Sender, picture::Picture, power::Times, printers::Printer, this_pc::ThisPc},
+    control::{
+        cleanup::CleanupScan,
+        display::Monitor,
+        input::Input,
+        network::{Adapter, Proxy},
+        notices::Sender,
+        picture::Picture,
+        power::{PowerPlan, Times},
+        printers::Printer,
+        this_pc::ThisPc,
+    },
     drives::Drive,
     settingscat,
     sysstatus::{
@@ -56,16 +66,24 @@ acts! {
     Input { id: String },
     InputVolume(f32),
     InputMute(bool),
+    CommOutput { id: String },
+    CommInput { id: String },
+    OpenSoundScheme,
     AppVolume { device: String, app: String, volume: f32 },
     // Devices
     Bluetooth(bool),
     DeviceSound { address: String, on: bool },
+    AutoPlayEnabled(bool),
+    AutoPlayRemovable(usize),
     PointerSpeed(u32),
     Acceleration(bool),
     LeftHanded(bool),
     WheelLines(u32),
     RepeatDelay(u32),
     RepeatSpeed(u32),
+    // Language & Time
+    SetTimeZone(String),
+    SyncTime,
     // The look
     Dark(bool),
     Text(usize),
@@ -77,8 +95,21 @@ acts! {
     DockDoes(dock::Does),
     // Power
     PowerMode(usize),
+    PowerPlan(String),
+    PowerButton { lid: bool, battery: bool, action: u32 },
+    Hibernation(bool),
     ScreenOff { battery: bool, seconds: u32 },
     SleepAfter { battery: bool, seconds: u32 },
+    LockAfter(u32),
+    // Network
+    ProxyEnabled(bool),
+    ProxyBypass(bool),
+    ProxySave,
+    FlushDns,
+    ToggleAdapter { name: String, enable: bool },
+    ForgetWifi { profile: String },
+    // Screen extras
+    OpenColorCpl,
     // Notices
     Quiet(bool),
     AppNotices { id: String, on: bool },
@@ -94,12 +125,17 @@ acts! {
     UpdateProgram { id: String },
     FindProgram { name: String },
     InstallProgram { id: String },
+    RefreshFeatures,
+    ToggleFeature { name: String, enable: bool },
     // Printers
     DefaultPrinter { printer: String },
     HoldPrint { printer: String, job: u32, on: bool },
     CancelPrint { printer: String, job: u32 },
     // This PC
     CopyAbout,
+    ScanCleanup,
+    CleanTemp,
+    EmptyRecycle,
     // Agents
     AgentApp { id: String, on: bool },
     AgentContents { id: String, on: bool },
@@ -119,14 +155,23 @@ pub struct Settings {
     catalogue: Vec<settingscat::Entry>,
 
     monitors: Feed<Vec<Monitor>>,
+    color_profiles: Vec<String>,
     trial: Option<screen::Trial>,
     light: Option<(Screens, Option<BrightnessSnapshot>)>,
     output: Option<AudioSnapshot>,
     microphone: Option<AudioSnapshot>,
+    comm_output: Option<String>,
+    comm_input: Option<String>,
     mixer: Vec<MixerDevice>,
     net: Option<NetworkSnapshot>,
+    adapters: Vec<Adapter>,
+    saved_wifi: Vec<String>,
+    proxy: Proxy,
+    proxy_field: Entity<InputState>,
     wifi: Option<Entity<WifiList>>,
     bluetooth: Option<Entity<apps::bluetooth_list::BluetoothList>>,
+    autoplay: Option<rf_win::autoplay::AutoPlayState>,
+    gamepads: Vec<rf_win::control::gamepad::GamepadState>,
     /// What Windows has, and what the window shows until that is written.
     input: Option<(Input, Input)>,
     writing: bool,
@@ -136,12 +181,22 @@ pub struct Settings {
     dock: dock::Chosen,
     battery: BatterySnapshot,
     mode: Option<PowerMode>,
+    plans: Vec<PowerPlan>,
+    power_btn: Times,
+    lid_btn: Times,
+    hibernation: Option<bool>,
     screen_off: Times,
     sleep: Times,
+    lock_after: Option<u32>,
     quiet: Option<bool>,
     senders: Feed<Vec<Sender>>,
     pc: Feed<ThisPc>,
     drives: Feed<Vec<Drive>>,
+    cleanup: Option<CleanupScan>,
+    cleaning: bool,
+    zone_id: String,
+    zones: Vec<rf_win::control::time::TimeZone>,
+    syncing_time: bool,
     layouts: Vec<String>,
     programs: programs::Programs,
     printers: Feed<Vec<Printer>>,
@@ -272,12 +327,41 @@ impl Part for Settings {
             Command::destructive("cancel-print", "Cancels a document in the queue", m!("O documento sairá da fila e terá de ser impresso de novo.")).with(r#"{"printer":"Sala","job":12}"#),
             Command::read("copy-about", "Copies what this PC is"),
         ])
-        .own(&["agent-app", "agent-contents", "copy-agent", "dock-style"])
+        .own(&[
+            "agent-app",
+            "agent-contents",
+            "copy-agent",
+            "dock-style",
+            "lock-after",
+            "power-plan",
+            "power-button",
+            "hibernation",
+            "proxy-enabled",
+            "proxy-bypass",
+            "proxy-save",
+            "flush-dns",
+            "toggle-adapter",
+            "forget-wifi",
+            "scan-cleanup",
+            "clean-temp",
+            "empty-recycle",
+            "open-color-cpl",
+            "auto-play-enabled",
+            "auto-play-removable",
+            "set-time-zone",
+            "sync-time",
+            "refresh-features",
+            "toggle-feature",
+            "comm-output",
+            "comm-input",
+            "open-sound-scheme",
+        ])
         .built();
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = text_field(t!("Buscar"), window, cx);
         let _search = cx.observe(&search, |_, _, cx| cx.notify());
+        let proxy_field = text_field("127.0.0.1:8080", window, cx);
         job(cx, || settingscat::load(&apps::data_dir()), |this: &mut Self, all, _| this.catalogue = all);
         let programs = programs::Programs::new(window, cx);
         let looks = gpui::AppContext::new(cx, |cx| kit::LookPanel::new(window, cx));
@@ -295,10 +379,10 @@ impl Part for Settings {
         })
         .detach();
         Self {
-            search, page: 0, side: 240., live: Vec::new(), catalogue: Vec::new(), monitors: Feed::Loading, trial: None,
-            light: None, output: None, microphone: None, mixer: Vec::new(), net: None, wifi: None, bluetooth: None, input: None, writing: false,
-            dark: rf_win::sysstatus::toggles::is_dark(), picture: None, looks, dock: dock::Chosen::default(), battery: BatterySnapshot::default(), mode: None, screen_off: Times::default(),
-            sleep: Times::default(), quiet: None, senders: Feed::Loading, pc: Feed::Loading, drives: Feed::Loading, layouts: Vec::new(), programs, printers: Feed::Loading, agents: agents::Agents::default(), _search,
+            search, page: 0, side: 240., live: Vec::new(), catalogue: Vec::new(), monitors: Feed::Loading, color_profiles: Vec::new(), trial: None,
+            light: None, output: None, microphone: None, comm_output: None, comm_input: None, mixer: Vec::new(), net: None, adapters: Vec::new(), saved_wifi: Vec::new(), proxy: Proxy::default(), proxy_field, wifi: None, bluetooth: None, autoplay: None, gamepads: Vec::new(), input: None, writing: false,
+            dark: rf_win::sysstatus::toggles::is_dark(), picture: None, looks, dock: dock::Chosen::default(), battery: BatterySnapshot::default(), mode: None, plans: Vec::new(), power_btn: Times::default(), lid_btn: Times::default(), hibernation: None, screen_off: Times::default(),
+            sleep: Times::default(), lock_after: None, quiet: None, senders: Feed::Loading, pc: Feed::Loading, drives: Feed::Loading, cleanup: None, cleaning: false, zone_id: String::new(), zones: Vec::new(), syncing_time: false, layouts: Vec::new(), programs, printers: Feed::Loading, agents: agents::Agents::default(), _search,
         }
     }
 
@@ -369,9 +453,12 @@ impl Part for Settings {
                     launch(cx, move || settingscat::open(&entry.launch));
                 }
             }
-            Act::TryMode { .. } | Act::KeepMode(_) | Act::Scale { .. } | Act::Brightness(_) => return self.screen_act(act, cx),
-            Act::Output { .. } | Act::Volume(_) | Act::Mute(_) | Act::Input { .. } | Act::InputVolume(_) | Act::InputMute(_) | Act::AppVolume { .. } => self.sound_act(act, cx),
+            Act::TryMode { .. } | Act::KeepMode(_) | Act::Scale { .. } | Act::Brightness(_) | Act::OpenColorCpl => return self.screen_act(act, cx),
+            Act::ProxyEnabled(_) | Act::ProxyBypass(_) | Act::ProxySave | Act::FlushDns | Act::ToggleAdapter { .. } | Act::ForgetWifi { .. } => self.network_act(act, cx),
+            Act::Output { .. } | Act::Volume(_) | Act::Mute(_) | Act::Input { .. } | Act::InputVolume(_) | Act::InputMute(_) | Act::CommOutput { .. } | Act::CommInput { .. } | Act::OpenSoundScheme | Act::AppVolume { .. } => self.sound_act(act, cx),
             Act::Bluetooth(_) | Act::DeviceSound { .. } => self.bluetooth_act(act, cx),
+            Act::AutoPlayEnabled(_) | Act::AutoPlayRemovable(_) => self.autoplay_act(act, cx),
+            Act::SetTimeZone(_) | Act::SyncTime => self.language_act(act, cx),
             Act::PointerSpeed(v) => self.set_input(cx, |i| i.pointer_speed = v.clamp(1, 20)),
             Act::Acceleration(on) => self.set_input(cx, |i| i.acceleration = on),
             Act::LeftHanded(on) => self.set_input(cx, |i| i.left_handed = on),
@@ -382,12 +469,13 @@ impl Part for Settings {
             Act::Dark(_) | Act::Text(_) | Act::ChoosePicture | Act::Picture { .. } | Act::Fill(_) => self.look_act(act, cx),
             Act::DockStyle { dock } => self.wear_dock(dock, cx),
             Act::DockDoes(does) => self.tell_dock(does, cx),
-            Act::PowerMode(_) | Act::ScreenOff { .. } | Act::SleepAfter { .. } => self.power_act(act, cx),
+            Act::PowerMode(_) | Act::PowerPlan(_) | Act::PowerButton { .. } | Act::Hibernation(_) | Act::ScreenOff { .. } | Act::SleepAfter { .. } | Act::LockAfter(_) => self.power_act(act, cx),
             Act::Quiet(_) | Act::AppNotices { .. } => self.notices_act(act, cx),
-            Act::ProgramsView(_) | Act::ChooseProgram(_) | Act::Programs | Act::Uninstall { .. } | Act::LookForUpdates | Act::UpdateProgram { .. } | Act::FindProgram { .. } | Act::InstallProgram { .. } => return self.programs_act(act, cx),
+            Act::ProgramsView(_) | Act::ChooseProgram(_) | Act::Programs | Act::Uninstall { .. } | Act::LookForUpdates | Act::UpdateProgram { .. } | Act::FindProgram { .. } | Act::InstallProgram { .. } | Act::RefreshFeatures | Act::ToggleFeature { .. } => return self.programs_act(act, cx),
             Act::DefaultPrinter { .. } | Act::HoldPrint { .. } | Act::CancelPrint { .. } => self.printers_act(act, cx),
             Act::Tool(i) => return access::open_tool(i, cx),
             Act::CopyAbout => self.copy_about(cx),
+            Act::ScanCleanup | Act::CleanTemp | Act::EmptyRecycle => self.this_pc_act(act, cx),
             Act::AgentApp { .. } | Act::AgentContents { .. } | Act::CopyAgent => self.agents_act(act, cx),
         }
         done()
@@ -450,8 +538,8 @@ impl Settings {
         let groups = match *id {
             "display" => self.screen_page(cx),
             "sound" => self.sound_page(cx),
-            // Their lists scroll by themselves.
-            "network" => return column().child(title).children(self.network_page(cx)).child(links.flex_shrink_0()).into_any_element(),
+            "network" => self.network_page(cx),
+            // Its lists scroll by themselves.
             "apps" => return column().child(title).children(self.programs_page(cx)).child(links.flex_shrink_0()).into_any_element(),
             "devices" => self.devices_page(cx),
             "printers" => self.printers_page(cx),

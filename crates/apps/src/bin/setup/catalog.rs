@@ -69,6 +69,7 @@ pub const GROUPS: [Group; 6] = [
         item("player", IconName::Play, m!("Vídeo e música"), m!("Toca filmes e músicas, com legendas")).takes(m!("Aparece como opção para vídeos e músicas")).essential(),
         item("draw", IconName::Paintbrush, m!("Desenho"), m!("Lápis, formas e texto sobre um papel ou uma imagem")),
         item("camera", IconName::Camera, m!("Câmera"), m!("Fotos e vídeos da webcam")),
+        item("capture", IconName::Scissors, m!("Captura"), m!("Captura a tela, grava vídeos, lê texto e coleta cores")),
         item("recorder", IconName::Mic, m!("Gravador de som"), m!("Grava o microfone ou o que está tocando")),
         item("clock", IconName::Clock, m!("Relógio"), m!("Alarmes, cronômetro e foco")),
     ] },
@@ -149,7 +150,7 @@ const fn native(package: &'static str, name: &'static str, ours: Option<&'static
 }
 
 /// Not here, for the PC needs them: Explorer, Edge and its WebView2 (our browser and other programs are drawn with it), the Store, the
-/// Settings, Windows Security and the Start menu. Neither is the snipping tool: nothing of ours answers its key.
+/// Settings, Windows Security and the Start menu. The snipping tool is linked to `capture`, which answers `Win+Shift+S`.
 pub const NATIVES: &[Native] = &[
     native("Microsoft.WindowsCalculator", m!("Calculadora"), Some("calculator"), Risk::Low, m!("O histórico de contas se perde.")),
     native("Microsoft.WindowsCamera", m!("Câmera"), Some("camera"), Risk::Low, m!("As fotos e os vídeos ficam. Outro programa que abra a Câmera do Windows deixa de abrir.")),
@@ -163,7 +164,7 @@ pub const NATIVES: &[Native] = &[
     native("Microsoft.WindowsTerminal", m!("Terminal do Windows"), Some("terminal"), Risk::Medium, m!("Os perfis e ajustes dele se perdem. O Windows volta a usar a janela preta antiga nos comandos.")),
     native("Microsoft.Copilot", "Copilot", None, Risk::Low, m!("Continua disponível no navegador.")),
     native("Microsoft.BingNews", m!("Notícias"), None, Risk::Low, m!("Nada seu fica nele.")),
-    native("Microsoft.BingWeather", m!("Clima"), None, Risk::Low, m!("Os lugares escolhidos se perdem.")),
+    native("Microsoft.BingWeather", m!("Clima"), Some("dock"), Risk::Low, m!("Os lugares escolhidos se perdem.")),
     native("Microsoft.MicrosoftSolitaireCollection", "Solitaire", None, Risk::Medium, m!("O progresso sem conta Microsoft se perde.")),
     native("Clipchamp.Clipchamp", "Clipchamp", None, Risk::Medium, m!("Os projetos que só estão neste computador se perdem.")),
     native("Microsoft.MicrosoftOfficeHub", m!("Microsoft 365 (atalho)"), None, Risk::Low, m!("É só a porta de entrada. Word e Excel instalados ficam.")),
@@ -172,7 +173,8 @@ pub const NATIVES: &[Native] = &[
     native("Microsoft.Getstarted", m!("Dicas"), None, Risk::Low, m!("Nada seu fica nele.")),
     native("Microsoft.WindowsMaps", m!("Mapas"), None, Risk::Low, m!("Os mapas baixados se perdem.")),
     native("Microsoft.PowerAutomateDesktop", "Power Automate", None, Risk::Medium, m!("Os fluxos deixam de rodar neste computador.")),
-    native("Microsoft.Todos", "To Do", None, Risk::Low, m!("As tarefas ficam na conta Microsoft.")),
+    native("Microsoft.Todos", "To Do", Some("planner"), Risk::Low, m!("As tarefas ficam na conta Microsoft.")),
+    native("Microsoft.ScreenSketch", m!("Ferramenta de Captura"), Some("capture"), Risk::Low, m!("As capturas já salvas ficam nas suas imagens.")),
     native("Microsoft.YourPhone", m!("Vincular ao Celular"), None, Risk::Low, m!("O celular deixa de aparecer no computador.")),
 ];
 
@@ -201,11 +203,14 @@ mod tests {
 
     #[test]
     fn what_the_pc_needs_is_never_offered() {
-        let kept = ["Edge", "WebView", "WindowsStore", "SecHealth", "immersivecontrolpanel", "StartMenu", "ShellExperience", "AppInstaller", "ScreenSketch", "Extension", "Runtime"];
+        let kept = ["Edge", "WebView", "WindowsStore", "SecHealth", "immersivecontrolpanel", "StartMenu", "ShellExperience", "AppInstaller", "Extension", "Runtime"];
         for n in NATIVES {
             assert!(!kept.iter().any(|k| n.package.contains(k)), "{}", n.package);
             assert!(!n.lost.is_empty() && n.ours.is_none_or(|id| items().any(|i| i.id == id)), "{}", n.package);
             assert_eq!(NATIVES.iter().filter(|o| o.package == n.package).count(), 1);
         }
+        assert_eq!(find_native("Microsoft.ScreenSketch").and_then(|n| n.ours), Some("capture"));
+        assert_eq!(find_native("Microsoft.Todos").and_then(|n| n.ours), Some("planner"));
+        assert_eq!(find_native("Microsoft.BingWeather").and_then(|n| n.ours), Some("dock"));
     }
 }

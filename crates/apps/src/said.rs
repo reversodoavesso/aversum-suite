@@ -278,7 +278,7 @@ mod tests {
             ("Plants", Some(1200), Some(1260), Some(Rule { each: 3, ..Rule::every(Unit::Day) })),
             ("Film hoje 20:00", None, None, None),
         ] {
-            let item = Item { id: 1, title: title.into(), day, minute, until, rule, done: None };
+            let item = Item { id: 1, title: title.into(), day, minute, until, rule, done: None, list: None, subtasks: Vec::new(), important: false };
             let t = read(&say(&item), NOW);
             assert_eq!((t.title, t.day, t.minute, t.until, t.rule), (item.title.clone(), day, minute, until, item.rule.clone()), "{}", say(&item));
         }

@@ -52,6 +52,9 @@ const CALCULATOR_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explore
 struct Before {
     /// Empty when our lock screen is not in its place.
     saver: BTreeMap<String, Option<String>>,
+    /// The timeout `turn_on("lock")` wrote, so `turn_off` restores the prior value only when the user did not change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saver_timeout: Option<u32>,
     /// The program of the calculator key. The outer `None` means that it was never changed by us.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "known")]
     calculator: Option<Option<String>>,
@@ -254,7 +257,7 @@ fn load() -> Result<Before> {
 
 /// Written before the change it is about, so that a crash between the two still leaves a way back.
 fn keep(before: &Before) -> Result<()> {
-    if before.saver.is_empty() && before.calculator.is_none() {
+    if before.saver.is_empty() && before.saver_timeout.is_none() && before.calculator.is_none() {
         return match std::fs::remove_file(before_file()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -273,9 +276,21 @@ fn put_back(key: &str, name: &str, value: &Option<String>) -> Result<()> {
     }
 }
 
-/// The screen saver's time while ours is on, from the time there was before.
-fn timeout_from(before: Option<String>) -> u32 {
-    before.and_then(|t| t.parse().ok()).filter(|t| *t >= 60).unwrap_or(TIMEOUT)
+/// The screen saver's time while ours is on.
+/// Keeps the current screen saver timeout if a screen saver was already active; otherwise follows
+/// Windows' lock delay (`DelayLockInterval`) or display-off timeout (`VIDEOIDLE`), falling back to [`TIMEOUT`].
+fn initial_timeout(was_active: bool, saved_timeout: Option<&str>, delay_lock: Option<u32>, screen_off: Option<u32>) -> u32 {
+    let parsed = saved_timeout.and_then(|t| t.parse::<u32>().ok()).filter(|&t| t >= 60);
+    if was_active && let Some(t) = parsed {
+        return t;
+    }
+    if let Some(t) = delay_lock.filter(|&t| t >= 60) {
+        return t;
+    }
+    if let Some(t) = screen_off.filter(|&t| t >= 60) {
+        return t;
+    }
+    parsed.unwrap_or(TIMEOUT)
 }
 
 fn turn_on(id: &str, exe: &Path) -> Result<()> {
@@ -285,11 +300,20 @@ fn turn_on(id: &str, exe: &Path) -> Result<()> {
         "dock" => write(RUN, &dock_name(), &format!("\"{}\" --taskbar", exe.display()))?,
         "lock" => {
             let mut before = load()?;
+            let was_active = read(DESKTOP, SAVER[0]).is_some() && read(DESKTOP, SAVER[1]).as_deref() == Some("1");
+            let delay_lock = CURRENT_USER.open(place::key(DESKTOP)).ok().and_then(|k| k.get_u32("DelayLockInterval").ok());
+            let screen_off = if place::sandbox().is_some() {
+                None
+            } else {
+                let t = rf_win::control::power::read(rf_win::control::power::Timer::Screen);
+                t.plugged.filter(|&s| s >= 60).or_else(|| t.battery.filter(|&s| s >= 60))
+            };
+            let timeout = initial_timeout(was_active, read(DESKTOP, SAVER[3]).as_deref(), delay_lock, screen_off);
             if !is_on(id) {
                 before.saver = SAVER.iter().map(|n| (n.to_string(), read(DESKTOP, n))).collect();
+                before.saver_timeout = Some(timeout);
                 keep(&before)?;
             }
-            let timeout = timeout_from(read(DESKTOP, SAVER[3]));
             write(DESKTOP, SAVER[0], &exe.display().to_string())?;
             write(DESKTOP, SAVER[1], "1")?;
             // The password is asked for on resume. That part is Windows' own.
@@ -325,7 +349,7 @@ fn turn_off(id: &str) -> Result<()> {
             let mut before = load()?;
             // Another screen saver that the user chose meanwhile stays, and so does each value they changed under ours.
             if is_on(id) {
-                let timeout = timeout_from(before.saver.get(SAVER[3]).cloned().flatten()).to_string();
+                let timeout = before.saver_timeout.unwrap_or_else(|| initial_timeout(true, before.saver.get(SAVER[3]).and_then(Option::as_deref), None, None)).to_string();
                 for (name, ours) in [(SAVER[1], "1"), (SAVER[2], "1"), (SAVER[3], timeout.as_str())] {
                     if let Some(value) = before.saver.get(name) && read(DESKTOP, name).as_deref() == Some(ours) {
                         put_back(DESKTOP, name, value)?;
@@ -337,6 +361,7 @@ fn turn_off(id: &str) -> Result<()> {
                 tell_saver(active, read(DESKTOP, SAVER[3]).and_then(|t| t.parse().ok()).unwrap_or(TIMEOUT));
             }
             before.saver.clear();
+            before.saver_timeout = None;
             keep(&before)?;
         }
         "calculator" => {
@@ -521,6 +546,17 @@ mod tests {
         assert_eq!(read(&format!(r"{UNINSTALL}\{}", apps::SUITE), "DisplayName"), None);
         CURRENT_USER.remove_tree(place::key("").trim_end_matches('\\')).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn initial_timeout_respects_active_saver_or_windows_lock_and_screen_times() {
+        assert_eq!(initial_timeout(true, Some("300"), Some(900), Some(1200)), 300);
+        assert_eq!(initial_timeout(false, Some("600"), Some(900), Some(1200)), 900);
+        assert_eq!(initial_timeout(false, Some("600"), Some(0), Some(1200)), 1200);
+        assert_eq!(initial_timeout(false, Some("600"), None, Some(1200)), 1200);
+        assert_eq!(initial_timeout(false, Some("300"), Some(30), Some(45)), 300);
+        assert_eq!(initial_timeout(false, Some("30"), Some(30), Some(45)), TIMEOUT);
+        assert_eq!(initial_timeout(false, None, None, None), TIMEOUT);
     }
 
     #[test]

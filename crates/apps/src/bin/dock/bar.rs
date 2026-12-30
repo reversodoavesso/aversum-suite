@@ -53,6 +53,11 @@ enum Event {
     /// A dragged window would go here, or nowhere special.
     Zone(Option<(isize, apps::tiling::Rect)>),
     Windows,
+    Clips,
+    Emoji,
+    Displays,
+    Commands,
+    Weather,
     Step(apps::tiling::Side),
     /// The windows of the app at this place, from 0.
     Peek(usize),
@@ -249,6 +254,11 @@ async fn listen(bar: WeakEntity<Bar>, mut rx: mpsc::UnboundedReceiver<Event>, cx
                     cx.notify();
                 }),
                 Event::Windows => crate::switcher::overview(cx),
+                Event::Clips => crate::clips::toggle_at_center(cx),
+                Event::Emoji => crate::emoji::toggle_at_center(cx),
+                Event::Displays => crate::displays::toggle_at_center(cx),
+                Event::Commands => crate::commands::toggle_at_center(cx),
+                Event::Weather => crate::weather::toggle_at_center(cx),
                 Event::Step(side) => bar.read(cx).step(side),
                 Event::Volume(key) => turn_volume(&bar, key, cx),
                 Event::Peek(n) => peek_at(&bar, n, cx),
@@ -265,7 +275,9 @@ async fn listen(bar: WeakEntity<Bar>, mut rx: mpsc::UnboundedReceiver<Event>, cx
                     let read = cx.background_spawn(async { apps::Settings::load() });
                     cx.spawn(async move |bar, cx| {
                         let settings = read.await;
+                        let (city, loc) = (settings.weather_city.clone(), settings.weather_location);
                         let _ = bar.update(cx, |bar, cx| bar.adopt(settings, cx));
+                        let _ = cx.update(|cx| crate::weather::apply_config(city, loc, cx));
                     })
                     .detach();
                 }),
@@ -430,6 +442,11 @@ impl Bar {
                 apps::dock::CHANGED => Event::Style,
                 apps::dock::SETTINGS => Event::Settings,
                 "windows" => Event::Windows,
+                "clips" => Event::Clips,
+                "emoji" => Event::Emoji,
+                "displays" => Event::Displays,
+                "commands" => Event::Commands,
+                "weather" => Event::Weather,
                 other => crate::side(other).map(Event::Step)
                     .or_else(|| Some(Event::Peek(other.strip_prefix("peek-")?.parse::<usize>().ok()?.checked_sub(1)?)))
                     .or(crate::volume_key(other).map(Event::Volume)).unwrap_or(Event::Launcher),

@@ -22,7 +22,7 @@ use rf_win::{
 };
 
 pub const WIDTH: f32 = 348.;
-pub const HEIGHT: f32 = 516.;
+pub const HEIGHT: f32 = 640.;
 const TILE: f32 = 60.;
 
 enum News {
@@ -48,6 +48,7 @@ pub struct Quick {
     user: SharedString,
     media: media::Media,
     screens: brightness::Screens,
+    weather_card: Entity<dock::weather::WeatherCard>,
     focus: FocusHandle,
     _bar: Subscription,
 }
@@ -85,9 +86,10 @@ impl Quick {
         })
         .detach();
         let _bar = cx.observe(&bar, |_, _, cx| cx.notify());
+        let weather_card = cx.new(|cx| dock::weather::WeatherCard::new(window, cx));
         let this = Self {
             bar, x, wifi: None, bluetooth: None, dark: toggles::is_dark(), awake: toggles::is_awake(), playing: None,
-            light: None, asking: None, user: display_name().into(), media, screens, focus, _bar,
+            light: None, asking: None, user: display_name().into(), media, screens, weather_card, focus, _bar,
         };
         this.read_radios(cx);
         this
@@ -298,6 +300,26 @@ impl Render for Quick {
             },
         };
 
+        let tools = h_flex().gap(space::XS).justify_between()
+            .child(IconButton::new("tool-capture", IconName::Scissors, t!("Captura")).on_click(|_, _, cx| {
+                close_panel(cx);
+                if let Some(exe) = apps::beside("capture.exe", "Capture.exe") {
+                    cx.background_executor().spawn(async move { let _ = std::process::Command::new(exe).spawn(); }).detach();
+                }
+            }))
+            .child(IconButton::new("tool-clips", IconName::ClipboardPaste, t!("Área de transferência")).on_click(move |_, _, cx| {
+                cx.defer(move |cx| crate::clips::toggle(x, cx));
+            }))
+            .child(IconButton::new("tool-emoji", IconName::Sparkles, t!("Emoji e símbolos")).on_click(move |_, _, cx| {
+                cx.defer(move |cx| crate::emoji::toggle(x, cx));
+            }))
+            .child(IconButton::new("tool-displays", IconName::Monitor, t!("Projetar")).on_click(move |_, _, cx| {
+                cx.defer(move |cx| crate::displays::toggle(x, cx));
+            }))
+            .child(IconButton::new("tool-commands", IconName::Wrench, t!("Ferramentas do sistema")).on_click(move |_, _, cx| {
+                cx.defer(move |cx| crate::commands::toggle(x, cx));
+            }));
+
         v_flex()
             .size_full()
             .p(space::LG)
@@ -315,7 +337,9 @@ impl Render for Quick {
             .child(windows)
             .child(style)
             .children(playing)
+            .child(self.weather_card.clone())
             .child(div().flex_1())
+            .child(tools)
             .child(divider(cx))
             .child(
                 h_flex().justify_between()

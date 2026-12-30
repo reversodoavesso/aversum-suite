@@ -294,6 +294,7 @@ impl KeyLayer {
                         || (matches!(c, super::machine::Combo::App(_)) && win_key && self.shared.digits_on())
                         || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
                         || (c == super::machine::Combo::Settings && win_key && self.shared.settings_on())
+                        || (c == super::machine::Combo::Snip && win_key && self.shared.snip_on())
                         || (win_key && self.shared.panel_on(c)) =>
                 {
                     // A failed post must leave both halves of the shortcut to Windows.
@@ -1923,6 +1924,31 @@ mod tests {
         r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
         assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Snip)]);
         assert_eq!(r.mask.sent(), 1);
+    }
+
+    #[test]
+    fn win_shift_s_follows_snip_on_without_requiring_combos_on() {
+        use crate::winkey::machine::Combo;
+        let mut r = rig();
+        r.shared.set_wanted(true, false);
+        r.shared.set_combos(false);
+        // With snip_on disabled, Win+Shift+S passes through to Windows.
+        r.win_down(VK_LWIN);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        assert!(!r.feed.push_raw(KEY_S, SCAN_S, 0, true), "passes through when snip_on is false");
+        r.feed.push_raw(KEY_S, SCAN_S, 0, false);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
+        r.win_up(VK_LWIN);
+        assert!(r.posted().is_empty());
+        // With snip_on enabled, Win+Shift+S posts Combo::Snip even with combos_on false.
+        r.shared.set_snip(true);
+        r.win_down(VK_LWIN);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, true);
+        assert!(r.feed.push_raw(KEY_S, SCAN_S, 0, true), "taken when snip_on is true");
+        r.feed.push_raw(KEY_S, SCAN_S, 0, false);
+        r.feed.push_raw(VK_LSHIFT, SCAN_SHIFT, 0, false);
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Snip)]);
     }
 
     #[test]

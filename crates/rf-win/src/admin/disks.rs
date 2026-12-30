@@ -155,6 +155,15 @@ pub fn read() -> Vec<Disk> {
     (0..32).filter_map(|n| read_disk(n, &volumes)).collect()
 }
 
+/// Runs media-aware optimization (`defrag.exe <X>: /O`: TRIM/retrim on SSD/NVMe, optimize on HDD) elevated once via UAC.
+pub fn optimize_volume(letter: char) -> crate::admin::Outcome {
+    if !letter.is_ascii_alphabetic() {
+        return crate::admin::Outcome::Failed;
+    }
+    let vol = format!("{}:", letter.to_ascii_uppercase());
+    crate::admin::elevated_cmd("defrag.exe", &[&vol, "/O"], &[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +175,12 @@ mod tests {
         let (disk, part) = all.iter().find_map(|d| d.parts.iter().find(|p| p.volume.as_ref().is_some_and(|v| v.root.to_string_lossy().starts_with(&system))).map(|p| (d, p))).expect("Windows is on a disk");
         assert!(part.kind == Kind::Data && part.size <= disk.size && !disk.model.is_empty(), "{disk:?}");
         assert!(disk.parts.windows(2).all(|p| p[0].from + p[0].size <= p[1].from), "they do not overlap");
+    }
+
+    #[test]
+    fn optimize_rejects_invalid_letter() {
+        assert_eq!(optimize_volume('1'), crate::admin::Outcome::Failed);
+        assert_eq!(optimize_volume('\\'), crate::admin::Outcome::Failed);
+        assert_eq!(optimize_volume(' '), crate::admin::Outcome::Failed);
     }
 }

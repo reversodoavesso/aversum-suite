@@ -1,8 +1,8 @@
-//! What this PC is, and the room on its drives.
+//! What this PC is, the room on its drives, and disk cleanup (`cleanmgr.exe` parity).
 
 use super::*;
 use gpui::ClipboardItem;
-use rf_win::{control::this_pc, drives};
+use rf_win::{control::{cleanup, this_pc}, drives};
 
 /// What the page shows, and what is copied.
 fn facts(pc: &ThisPc) -> Vec<(&'static str, String)> {
@@ -26,6 +26,52 @@ impl Settings {
     pub(super) fn enter_this_pc(&mut self, cx: &mut Context<Self>) {
         job(cx, this_pc::read, |this, pc, _| this.pc = Feed::Ready(pc));
         job(cx, drives::list_drives, |this, all, _| this.drives = Feed::Ready(all));
+        self.scan_cleanup(cx);
+    }
+
+    fn scan_cleanup(&mut self, cx: &mut Context<Self>) {
+        job(cx, cleanup::scan, |this, scan, _| {
+            this.cleanup = Some(scan);
+            this.cleaning = false;
+        });
+    }
+
+    pub(super) fn this_pc_act(&mut self, act: Act, cx: &mut Context<Self>) {
+        match act {
+            Act::ScanCleanup => {
+                self.cleanup = None;
+                self.scan_cleanup(cx);
+            }
+            Act::CleanTemp => {
+                if self.cleaning {
+                    return;
+                }
+                self.cleaning = true;
+                job(cx, cleanup::clean_temp, |this, (freed, files), cx| {
+                    this.cleaning = false;
+                    cx.emit(Note::Done(tf!("Arquivos temporários limpos: {} ({files} arquivos)", size_text(freed)).into()));
+                    this.scan_cleanup(cx);
+                });
+            }
+            Act::EmptyRecycle => {
+                if self.cleaning {
+                    return;
+                }
+                self.cleaning = true;
+                job(cx, cleanup::empty_recycle_bin, |this, res, cx| {
+                    this.cleaning = false;
+                    match res {
+                        Ok(()) => cx.emit(Note::Done(t!("Lixeira esvaziada").into())),
+                        Err(e) => {
+                            eprintln!("empty recycle bin failed: {e}");
+                            cx.emit(Note::Refused(Refusal::Failed(t!("Não foi possível esvaziar a Lixeira.").into())));
+                        }
+                    }
+                    this.scan_cleanup(cx);
+                });
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn copy_about(&mut self, cx: &mut Context<Self>) {
@@ -48,6 +94,40 @@ impl Settings {
         if !drives.is_empty() {
             groups.push(setting_group(t!("Armazenamento"), drives, cx).into_any_element());
         }
+        let cleanup_rows = match self.cleanup {
+            None => vec![SettingRow::new(t!("Analisando espaço"), Spinner::new(t!("Lendo"))).into_any_element()],
+            Some(c) => vec![
+                SettingRow::new(
+                    t!("Arquivos temporários"),
+                    Button::new("clean-temp", t!("Limpar temporários"))
+                        .disabled(self.cleaning || c.temp_files == 0)
+                        .on_click(press(cx, Act::CleanTemp)),
+                )
+                .about(tf!("{} em {} arquivos", size_text(c.temp_bytes), c.temp_files))
+                .icon(IconName::Trash)
+                .into_any_element(),
+                SettingRow::new(
+                    t!("Lixeira"),
+                    Button::new("empty-recycle", t!("Esvaziar lixeira"))
+                        .disabled(self.cleaning || c.recycle_items == 0)
+                        .on_click(press(cx, Act::EmptyRecycle)),
+                )
+                .about(tf!("{} em {} itens", size_text(c.recycle_bytes), c.recycle_items))
+                .icon(IconName::Trash)
+                .into_any_element(),
+                fact(t!("Cache de miniaturas"), size_text(c.thumb_bytes), cx),
+                h_flex()
+                    .child(
+                        Button::new("scan-cleanup", t!("Analisar novamente"))
+                            .kind(ButtonKind::Ghost)
+                            .icon(IconName::RefreshCw)
+                            .disabled(self.cleaning)
+                            .on_click(press(cx, Act::ScanCleanup)),
+                    )
+                    .into_any_element(),
+            ],
+        };
+        groups.push(setting_group(t!("Limpeza de disco"), cleanup_rows, cx).into_any_element());
         groups
     }
 }

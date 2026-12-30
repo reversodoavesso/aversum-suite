@@ -121,6 +121,86 @@ pub fn read(hours: u32, least: Level) -> Vec<Event> {
     all
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReliabilityKind {
+    AppCrash,
+    WindowsFailure,
+    Update,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReliabilityEntry {
+    pub kind: ReliabilityKind,
+    pub day: String,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReliabilityDay {
+    pub day: String,
+    /// Stability index scaled 10..=100 (show as `score / 10`, e.g. `10.0`, `7.5`).
+    pub score: u8,
+    pub app_crashes: usize,
+    pub windows_failures: usize,
+    pub updates: usize,
+    pub entries: Vec<ReliabilityEntry>,
+}
+
+pub fn classify_reliability(e: &Event) -> Option<ReliabilityKind> {
+    let s = e.source.as_str();
+    if (s.contains("Application Error") && e.number == 1000)
+        || (s.contains("Application Hang") && e.number == 1002)
+        || (s.contains("Windows Error Reporting") && e.number == 1001)
+    {
+        return Some(ReliabilityKind::AppCrash);
+    }
+    if (s.contains("Kernel-Power") && e.number == 41)
+        || (s.contains("BugCheck") && e.number == 1001)
+        || (s == "EventLog" && e.number == 6008)
+    {
+        return Some(ReliabilityKind::WindowsFailure);
+    }
+    if (s.contains("MsiInstaller") && matches!(e.number, 1033 | 11707 | 11724))
+        || (s.contains("WindowsUpdateClient") && matches!(e.number, 19 | 20))
+    {
+        return Some(ReliabilityKind::Update);
+    }
+    None
+}
+
+fn day_of(e: &Event) -> String {
+    if let Some([y, m, d, ..]) = e.here {
+        format!("{y:04}-{m:02}-{d:02}")
+    } else {
+        e.at.get(..10).unwrap_or(&e.at).to_owned()
+    }
+}
+
+pub fn reliability_timeline(events: &[Event]) -> Vec<ReliabilityDay> {
+    let mut by_day: std::collections::BTreeMap<String, Vec<ReliabilityEntry>> = std::collections::BTreeMap::new();
+    for e in events {
+        if let Some(kind) = classify_reliability(e) {
+            let day = day_of(e);
+            by_day
+                .entry(day.clone())
+                .or_default()
+                .push(ReliabilityEntry { kind, day, event: e.clone() });
+        }
+    }
+    by_day
+        .into_iter()
+        .rev()
+        .map(|(day, entries)| {
+            let app_crashes = entries.iter().filter(|x| x.kind == ReliabilityKind::AppCrash).count();
+            let windows_failures = entries.iter().filter(|x| x.kind == ReliabilityKind::WindowsFailure).count();
+            let updates = entries.iter().filter(|x| x.kind == ReliabilityKind::Update).count();
+            let penalty = windows_failures.saturating_mul(25).saturating_add(app_crashes.saturating_mul(10));
+            let score = 100usize.saturating_sub(penalty).max(10) as u8;
+            ReliabilityDay { day, score, app_crashes, windows_failures, updates, entries }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +219,29 @@ mod tests {
         assert!(!all.is_empty() && all.len() <= MOST && all.windows(2).all(|e| e[0].at >= e[1].at));
         assert!(all.iter().any(|e| !e.text.is_empty()));
         assert!(read(24 * 30, Level::Error).iter().all(|e| e.level <= Level::Error));
+    }
+
+    #[test]
+    fn reliability_classifies_and_scores_days() {
+        let mk = |source: &str, number: u32, day: [u16; 5]| Event {
+            level: Level::Error,
+            source: source.into(),
+            number,
+            at: format!("{:04}-{:02}-{:02}T10:00:00", day[0], day[1], day[2]),
+            here: Some(day),
+            text: String::new(),
+        };
+        let list = vec![
+            mk("Application Error", 1000, [2026, 12, 20, 10, 0]),
+            mk("Microsoft-Windows-Kernel-Power", 41, [2026, 12, 20, 9, 0]),
+            mk("Microsoft-Windows-WindowsUpdateClient", 19, [2026, 12, 21, 8, 0]),
+            mk("Noise", 123, [2026, 12, 21, 7, 0]),
+        ];
+        let days = reliability_timeline(&list);
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].day, "2026-12-21");
+        assert_eq!((days[0].score, days[0].updates), (100, 1));
+        assert_eq!(days[1].day, "2026-12-20");
+        assert_eq!((days[1].score, days[1].app_crashes, days[1].windows_failures), (65, 1, 1));
     }
 }

@@ -119,6 +119,8 @@ pub struct Shared {
     overview_on: AtomicBool,
     /// Win+I is ours beside Explorer too: it opens our settings.
     settings_on: AtomicBool,
+    /// Win+Shift+S is ours beside Explorer too: it opens `capture.exe`.
+    snip_on: AtomicBool,
     /// The volume keys are ours: they show our own level, not Windows'.
     volume_on: AtomicBool,
     /// Win+A (bit 0) and Win+N (bit 1) are ours: they open the dock's control centre and notifications instead of Windows' Quick
@@ -176,6 +178,7 @@ impl Shared {
             arrows_on: AtomicBool::new(false),
             overview_on: AtomicBool::new(false),
             settings_on: AtomicBool::new(false),
+            snip_on: AtomicBool::new(false),
             volume_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
@@ -337,6 +340,15 @@ impl Shared {
     /// Whether Win+I is to be taken.
     pub fn set_settings(&self, on: bool) {
         self.settings_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn snip_on(&self) -> bool {
+        self.snip_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether Win+Shift+S is to be taken beside Explorer.
+    pub fn set_snip(&self, on: bool) {
+        self.snip_on.store(on, Ordering::Relaxed);
     }
 
     pub fn volume_on(&self) -> bool {

@@ -6,13 +6,15 @@ extern crate lang;
 
 mod list;
 mod performance;
+mod resources;
 
-use gpui::{AnyElement, InteractiveElement, RenderImage};
-use kit::{Column, Tabs};
+use gpui::{AnyElement, ClipboardItem, InteractiveElement, RenderImage};
+use kit::{Column, Select, Tabs, card, tokens::typography};
 use list::{Row, Sort, Group as Programs};
 use rf_win::tasks::{
-    processes::{self, Ended, Process},
-    services::{self, Service, State},
+    network::Connection,
+    processes::{self, Ended, Priority, Process},
+    services::{self, Service, ServiceDetail, Startup, State},
     startup::{self, Item},
     system::{Meter, Reading},
 };
@@ -42,13 +44,25 @@ acts! {
     End { processes: Vec<Target> },
     ShowFile { pid: u32 },
     Service { name: String, run: bool },
+    ServiceStartup { name: String, startup: usize },
     ListStartup,
     Enable { id: String, on: bool },
+    ToggleDetails,
+    SetPriority { pid: u32, started: i64, priority: usize },
+    CopyCommandLine,
+    ResourcesView(usize),
+    ListeningOnly(bool),
+    RefreshConnections,
+    PickLockFile,
+    PickLockFolder,
+    CheckLocks,
+    CloseLocker { pid: u32, force: bool },
 }
 
-const PAGES: [(&str, &str, IconName); 4] = [
+const PAGES: [(&str, &str, IconName); 5] = [
     ("processes", m!("Processos"), IconName::List),
     ("performance", m!("Desempenho"), IconName::Activity),
+    ("resources", m!("Recursos"), IconName::Network),
     ("startup", m!("Início"), IconName::Power),
     ("services", m!("Serviços"), IconName::Cog),
 ];
@@ -123,6 +137,17 @@ pub struct Tasks {
     /// By name on the first page, so that it stays on the same program when the order changes.
     chosen: Option<Row>,
     selected: Option<usize>,
+    show_details: bool,
+    process_detail: Option<processes::ProcessInspect>,
+    process_detail_for: Option<(u32, i64)>,
+    service_detail: Option<ServiceDetail>,
+    service_detail_for: Option<String>,
+    resources_view: usize,
+    listening_only: bool,
+    connections: Feed<Vec<Connection>>,
+    connections_tick: usize,
+    lock_path: Entity<InputState>,
+    lock_result: Option<Feed<rf_win::lockers::Holdings>>,
     icons: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     loading: bool,
     _search: gpui::Subscription,
@@ -139,6 +164,69 @@ impl Tasks {
         self.now = Some(now);
         self.arrange(cx);
         self.load_icons(cx);
+        if PAGES[self.page].0 == "resources" && self.resources_view == 0 {
+            self.connections_tick += 1;
+            if self.connections_tick >= 3 {
+                self.connections_tick = 0;
+                self.refresh_connections(cx);
+            }
+        }
+    }
+
+    fn ensure_process_detail(&mut self, cx: &mut Context<Self>) {
+        if !self.show_details {
+            return;
+        }
+        let Some(target) = self.chosen_processes().into_iter().next() else {
+            self.process_detail = None;
+            self.process_detail_for = None;
+            return;
+        };
+        let key = (target.pid, target.started);
+        if self.process_detail_for == Some(key) {
+            return;
+        }
+        self.process_detail_for = Some(key);
+        self.process_detail = None;
+        job(
+            cx,
+            move || processes::inspect(target.pid, target.started),
+            move |this, info, _| {
+                if this.process_detail_for == Some(key) {
+                    this.process_detail = Some(info);
+                }
+            },
+        );
+    }
+
+    fn ensure_service_detail(&mut self, cx: &mut Context<Self>) {
+        if PAGES[self.page].0 != "services" {
+            return;
+        }
+        let name = {
+            let shown = self.found(&self.services, |s| format!("{} {}", s.title, s.name), cx);
+            self.selected.and_then(|i| shown.get(i).map(|s| s.name.clone()))
+        };
+        let Some(name) = name else {
+            self.service_detail = None;
+            self.service_detail_for = None;
+            return;
+        };
+        if self.service_detail_for.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        let key = name.clone();
+        self.service_detail_for = Some(key.clone());
+        self.service_detail = None;
+        job(
+            cx,
+            move || services::detail(&name),
+            move |this, detail, _| {
+                if this.service_detail_for.as_deref() == Some(key.as_str()) {
+                    this.service_detail = detail;
+                }
+            },
+        );
     }
 
     /// The groups and the rows of the first page, from what was read, the order and the search.
@@ -214,13 +302,28 @@ impl Part for Tasks {
             Command::read("list-startup", "Lists what starts with Windows and whether it is on"),
             Command::reaches("enable", "Turns an entry of the startup on or off, without removing it", m!("Um programa passará a abrir com o Windows, ou deixará de abrir.")).with(r#"{"id":"RunUser/OneDrive","on":false}"#),
         ])
+        .own(&[
+            "toggle-details",
+            "set-priority",
+            "copy-command-line",
+            "service-startup",
+            "resources-view",
+            "listening-only",
+            "refresh-connections",
+            "pick-lock-file",
+            "pick-lock-folder",
+            "check-locks",
+            "close-locker",
+        ])
         .built();
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = text_field(t!("Buscar"), window, cx);
+        let lock_path = text_field(t!("Caminho do arquivo ou pasta"), window, cx);
         let _search = cx.observe(&search, |this: &mut Self, _, cx| {
             this.arrange(cx);
             this.selected = None;
+            this.ensure_service_detail(cx);
             cx.notify();
         });
         cx.spawn(async move |this, cx| {
@@ -244,7 +347,12 @@ impl Part for Tasks {
         .detach();
         Self {
             search, page: 0, now: None, services: Vec::new(), startup: Feed::Loading, history: performance::Kept::default(), groups: Vec::new(), rows: Vec::new(),
-            open: HashSet::new(), sort: Sort { column: 2, down: true }, chosen: None, selected: None, icons: HashMap::new(), loading: false, _search,
+            open: HashSet::new(), sort: Sort { column: 2, down: true }, chosen: None, selected: None,
+            show_details: false, process_detail: None, process_detail_for: None,
+            service_detail: None, service_detail_for: None,
+            resources_view: 0, listening_only: false, connections: Feed::Loading, connections_tick: 0,
+            lock_path, lock_result: None,
+            icons: HashMap::new(), loading: false, _search,
         }
     }
 
@@ -272,10 +380,20 @@ impl Part for Tasks {
     }
 
     /// The other pages are read all the time.
-    fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match PAGES[self.page].0 {
             "startup" => self.read_startup(cx),
-            "services" => job(cx, services::read, |this, all, _| this.services = all),
+            "services" => {
+                self.service_detail_for = None;
+                job(cx, services::read, |this, all, cx| {
+                    this.services = all;
+                    this.ensure_service_detail(cx);
+                });
+            }
+            "resources" if self.resources_view == 0 => self.refresh_connections(cx),
+            "resources" if self.resources_view == 2 => {
+                let _ = self.resources_act(Act::CheckLocks, window, cx);
+            }
             _ => {}
         }
     }
@@ -312,12 +430,24 @@ impl Part for Tasks {
                 self.page = page.min(PAGES.len() - 1);
                 self.selected = None;
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
-                if PAGES[self.page].0 == "startup" {
-                    self.read_startup(cx);
+                match PAGES[self.page].0 {
+                    "startup" => self.read_startup(cx),
+                    "resources" => {
+                        self.connections_tick = 0;
+                        self.enter_resources(cx);
+                    }
+                    "services" => self.ensure_service_detail(cx),
+                    _ => {}
                 }
             }
-            Act::Select(row) if self.page == 0 => self.chosen = self.rows.get(row).cloned(),
-            Act::Select(row) => self.selected = Some(row),
+            Act::Select(row) if self.page == 0 => {
+                self.chosen = self.rows.get(row).cloned();
+                self.ensure_process_detail(cx);
+            }
+            Act::Select(row) => {
+                self.selected = Some(row);
+                self.ensure_service_detail(cx);
+            }
             Act::Open(row) => {
                 if let Some(Row::Group(key)) = self.rows.get(row).cloned() {
                     if !self.open.remove(&key) {
@@ -345,6 +475,58 @@ impl Part for Tasks {
                     cx.emit(Note::Refused(Refusal::Failed(t!("O serviço não aceitou. Outro pode depender dele, ou ele está desativado.").into())));
                 }
             }),
+            Act::ServiceStartup { name, startup } => {
+                let kind = [Startup::Automatic, Startup::Delayed, Startup::Manual, Startup::Disabled][startup.min(3)];
+                let svc_name = name.clone();
+                job(
+                    cx,
+                    move || (services::set_startup(&svc_name, kind), services::read(), services::detail(&svc_name)),
+                    move |this, (outcome, all, detail), cx| {
+                        this.services = all;
+                        if this.service_detail_for.as_deref() == Some(name.as_str()) {
+                            this.service_detail = detail;
+                        }
+                        match outcome {
+                            services::Outcome::Done => cx.emit(Note::Done(t!("Tipo de inicialização atualizado").into())),
+                            services::Outcome::Declined => {}
+                            services::Outcome::Failed => cx.emit(Note::Refused(Refusal::Failed(t!("O Windows não aceitou a mudança.").into()))),
+                        }
+                    },
+                );
+            }
+            Act::ToggleDetails => {
+                self.show_details = !self.show_details;
+                self.ensure_process_detail(cx);
+            }
+            Act::SetPriority { pid, started, priority } => {
+                let level = Priority::ALL[priority.min(Priority::ALL.len() - 1)];
+                let key = (pid, started);
+                job(
+                    cx,
+                    move || (processes::set_priority(pid, started, level), processes::inspect(pid, started)),
+                    move |this, (res, info), cx| {
+                        if this.process_detail_for == Some(key) {
+                            this.process_detail = Some(info);
+                        }
+                        match res {
+                            Ok(()) => cx.emit(Note::Done(t!("Prioridade atualizada").into())),
+                            Err(e) => {
+                                eprintln!("set priority failed: {e}");
+                                cx.emit(Note::Refused(Refusal::Failed(t!("O Windows não aceitou a mudança.").into())));
+                            }
+                        }
+                    },
+                );
+            }
+            Act::CopyCommandLine => {
+                if let Some(cmd) = self.process_detail.as_ref().and_then(|d| d.command_line.clone()) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                    cx.emit(Note::Done(t!("Linha de comando copiada").into()));
+                }
+            }
+            Act::ResourcesView(_) | Act::ListeningOnly(_) | Act::RefreshConnections | Act::PickLockFile | Act::PickLockFolder | Act::CheckLocks | Act::CloseLocker { .. } => {
+                return self.resources_act(act, window, cx);
+            }
             Act::ListStartup | Act::Enable { .. } if self.startup.get().is_none() => return still_reading(),
             Act::ListStartup => return Ok(self.startup.get().into_iter().flatten().map(|i| serde_json::json!({ "id": startup_id(i), "name": i.name, "program": i.program, "on": i.on, "everyone": i.everyone })).collect()),
             Act::Enable { id, on } => {
@@ -382,13 +564,108 @@ impl Tasks {
                     this.send(Act::End { processes }, window, cx);
                 }
             })))
+            .children(self.process_details_card(cx))
             .child(
                 h_flex().flex_shrink_0().gap(space::SM)
                     .child(muted(tn!(count, "1 processo, processador {:.0}%, memória {:.0}%", "{count} processos, processador {:.0}%, memória {:.0}%", busy * 100., used * 100.), cx).flex_1())
+                    .child(Button::new("toggle-details", t!("Detalhes")).kind(if self.show_details { ButtonKind::Primary } else { ButtonKind::Ghost }).on_click(press(cx, Act::ToggleDetails)))
                     .child(Button::new("show-file", t!("Mostrar arquivo")).kind(ButtonKind::Ghost).disabled(one.is_none()).on_click(press(cx, Act::ShowFile { pid: one.unwrap_or(0) })))
                     .child(Button::new("end", t!("Encerrar")).disabled(chosen.is_empty()).on_click(press(cx, Act::End { processes: chosen }))),
             )
             .into_any_element()
+    }
+
+    fn process_details_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.show_details {
+            return None;
+        }
+        let target = self.chosen_processes().into_iter().next()?;
+        let now = self.now.as_ref()?;
+        let proc_info = now.processes.iter().find(|p| p.pid == target.pid && p.started == target.started)?;
+        let prog_name = now
+            .programs
+            .get(&(target.pid, target.started))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| proc_info.name.clone());
+        let parent_name = now
+            .processes
+            .iter()
+            .find(|p| p.pid == proc_info.parent)
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        let parent_label = if parent_name.is_empty() {
+            tf!("Pai: {}", proc_info.parent)
+        } else {
+            tf!("Pai: {parent_name} ({})", proc_info.parent)
+        };
+        let detail = self.process_detail.as_ref().filter(|d| d.pid == target.pid && d.started == target.started);
+        let priority_labels = [
+            t!("Baixa"),
+            t!("Abaixo do normal"),
+            t!("Normal"),
+            t!("Acima do normal"),
+            t!("Alta"),
+        ];
+        let priority_idx = detail
+            .and_then(|d| d.priority)
+            .and_then(|pr| Priority::ALL.iter().position(|p| *p == pr));
+        let (pid, started) = (target.pid, target.started);
+        let header = h_flex()
+            .gap(space::MD)
+            .flex_wrap()
+            .child(typography::LABEL.apply(div()).child(format!("{prog_name} (PID {pid})")))
+            .child(muted(parent_label, cx))
+            .child(muted(tf!("Sessão: {}", proc_info.session), cx))
+            .child(muted(tf!("Threads: {}", proc_info.threads), cx))
+            .child(muted(tf!("Identificadores: {}", proc_info.handles), cx))
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .gap(space::SM)
+                    .child(muted(t!("Prioridade"), cx))
+                    .child(
+                        Select::new("process-priority", t!("Prioridade"), priority_labels, priority_idx)
+                            .disabled(detail.is_none() || pid <= 4)
+                            .on_select(pick(cx, move |i: usize| Act::SetPriority { pid, started, priority: i })),
+                    ),
+            );
+        let cmdline = detail.and_then(|d| d.command_line.as_deref()).unwrap_or("");
+        let cmd_row = h_flex()
+            .gap(space::SM)
+            .child(muted(t!("Linha de comando"), cx).flex_shrink_0())
+            .child(
+                typography::CAPTION
+                    .apply(div())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(if cmdline.is_empty() { t!("Indisponível").to_owned() } else { cmdline.to_owned() }),
+            )
+            .child(
+                Button::new("copy-command-line", t!("Copiar"))
+                    .kind(ButtonKind::Ghost)
+                    .icon(IconName::Copy)
+                    .disabled(cmdline.is_empty())
+                    .on_click(press(cx, Act::CopyCommandLine)),
+            );
+        let modules_row = match detail {
+            Some(d) if !d.modules.is_empty() => {
+                let preview = d.modules.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+                muted(tf!("Módulos carregados ({}): {preview}", d.modules.len()), cx).truncate()
+            }
+            Some(_) => muted(t!("Módulos carregados: indisponível"), cx),
+            None => muted(t!("Lendo detalhes..."), cx),
+        };
+        Some(
+            card(cx)
+                .flex_shrink_0()
+                .p(space::MD)
+                .gap(space::XS)
+                .child(header)
+                .child(cmd_row)
+                .child(modules_row)
+                .into_any_element(),
+        )
     }
 
     fn processes_table(&self, cx: &mut Context<Self>) -> kit::Table {
@@ -443,7 +720,66 @@ impl Tasks {
         let runs = chosen.is_some_and(|s| s.state == State::Running);
         let able = chosen.is_some_and(|s| s.state == State::Stopped || (runs && s.stops));
         let act = Act::Service { name: chosen.map(|s| s.name.clone()).unwrap_or_default(), run: !runs };
+        let detail_card = chosen.map(|svc| {
+            let detail = self.service_detail.as_ref().filter(|d| d.name.eq_ignore_ascii_case(&svc.name));
+            let startup_labels = [
+                t!("Automático"),
+                t!("Automático (atraso)"),
+                t!("Manual"),
+                t!("Desativado"),
+            ];
+            let startup_idx = detail.and_then(|d| match d.startup {
+                Startup::Automatic => Some(0),
+                Startup::Delayed => Some(1),
+                Startup::Manual => Some(2),
+                Startup::Disabled => Some(3),
+                Startup::Other => None,
+            });
+            let svc_name = svc.name.clone();
+            let top = h_flex()
+                .gap(space::MD)
+                .flex_wrap()
+                .child(typography::LABEL.apply(div()).child(svc.title.clone()))
+                .child(muted(svc.name.clone(), cx))
+                .child(div().flex_1())
+                .child(
+                    h_flex()
+                        .gap(space::SM)
+                        .child(muted(t!("Tipo de inicialização"), cx))
+                        .child(
+                            Select::new("service-startup", t!("Tipo de inicialização"), startup_labels, startup_idx)
+                                .disabled(detail.is_none())
+                                .on_select(pick(cx, move |i: usize| Act::ServiceStartup { name: svc_name.clone(), startup: i })),
+                        ),
+                );
+            let mut lines: Vec<AnyElement> = vec![top.into_any_element()];
+            if let Some(d) = detail {
+                let deps = if d.dependencies.is_empty() {
+                    t!("Nenhuma").to_owned()
+                } else {
+                    d.dependencies.join(", ")
+                };
+                lines.push(
+                    h_flex()
+                        .gap(space::LG)
+                        .flex_wrap()
+                        .child(muted(tf!("Conta: {}", if d.account.is_empty() { "-" } else { &d.account }), cx))
+                        .child(muted(tf!("Dependências: {deps}"), cx))
+                        .into_any_element(),
+                );
+                if !d.binary.is_empty() {
+                    lines.push(muted(tf!("Executável: {}", d.binary), cx).truncate().into_any_element());
+                }
+                if !d.description.is_empty() {
+                    lines.push(typography::CAPTION.apply(div()).truncate().child(d.description.clone()).into_any_element());
+                }
+            } else {
+                lines.push(muted(t!("Lendo detalhes..."), cx).into_any_element());
+            }
+            card(cx).flex_shrink_0().p(space::MD).gap(space::XS).children(lines).into_any_element()
+        });
         column().p(px(0.)).child(div().flex_1().min_h_0().child(list))
+            .children(detail_card)
             .child(h_flex().flex_shrink_0().gap(space::SM)
                 .child(muted(t!("O Windows pede a senha ou o sim do administrador a cada mudança."), cx).flex_1())
                 .child(Button::new("service", if runs { t!("Parar") } else { t!("Iniciar") }).disabled(!able).on_click(press(cx, act))))
@@ -457,6 +793,7 @@ impl Render for Tasks {
         let body = match PAGES[self.page].0 {
             "processes" => self.processes_page(cx),
             "performance" => self.performance_page(cx),
+            "resources" => self.resources_page(cx),
             "startup" => self.startup_page(cx),
             _ => self.services_page(cx),
         };

@@ -44,6 +44,7 @@ impl Settings {
 
     fn read_monitors(&mut self, cx: &mut Context<Self>) {
         job(cx, display::monitors, |this, all, _| this.monitors = Feed::Ready(all));
+        job(cx, display::installed_color_profiles, |this, all, _| this.color_profiles = all);
     }
 
     pub(super) fn screen_act(&mut self, act: Act, cx: &mut Context<Self>) -> Outcome {
@@ -87,6 +88,7 @@ impl Settings {
                 b.value = b.value_at(v.clamp(0.05, 1.));
                 screens.set(0, b.value);
             }
+            Act::OpenColorCpl => launch(cx, || rf_win::shell::open(Path::new("colorcpl.exe"))),
             _ => {}
         }
         done()
@@ -134,7 +136,7 @@ impl Settings {
             SettingRow::new(t!("Brilho"), level(Slider::new("brightness", t!("Brilho"), at).on_change(pick(cx, Act::Brightness)), percent(at))).icon(IconName::Sun).into_any_element()
         });
         let mut light = light;
-        all.iter().enumerate().map(|(i, m)| {
+        let mut groups: Vec<AnyElement> = all.iter().enumerate().map(|(i, m)| {
             let name = match (m.name.is_empty(), m.primary && all.len() > 1) {
                 (true, _) => tf!("Monitor {}", i + 1),
                 (_, true) => tf!("{} (principal)", m.name),
@@ -161,6 +163,28 @@ impl Settings {
             // Windows tells the brightness of the first screen first.
             rows.extend(light.take());
             setting_group(name, rows, cx).into_any_element()
-        }).collect()
+        }).collect();
+        let sample = if self.color_profiles.is_empty() {
+            t!("Nenhum perfil ICC encontrado").into()
+        } else {
+            let preview = self.color_profiles.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+            tf!("{} perfis instalados: {preview}", self.color_profiles.len())
+        };
+        groups.push(
+            setting_group(
+                t!("Gerenciamento de cores"),
+                [SettingRow::new(
+                    t!("Perfis de cor ICC"),
+                    Button::new("open-color-cpl", t!("Abrir perfis de cor"))
+                        .icon(IconName::Palette)
+                        .on_click(press(cx, Act::OpenColorCpl)),
+                )
+                .about(sample)
+                .into_any_element()],
+                cx,
+            )
+            .into_any_element(),
+        );
+        groups
     }
 }

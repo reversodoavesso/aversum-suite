@@ -11,7 +11,11 @@ extern crate lang;
 mod agents;
 mod bar;
 mod blue;
+mod clips;
+mod commands;
+mod displays;
 mod edge;
+mod emoji;
 mod glance;
 mod hint;
 mod keys;
@@ -26,6 +30,7 @@ mod sound;
 mod switcher;
 mod tiler;
 mod tray;
+mod weather;
 mod wifi;
 mod win;
 mod zone;
@@ -102,6 +107,11 @@ enum Kind {
     Wifi,
     Sound,
     Blue,
+    Clips,
+    Emoji,
+    Displays,
+    Commands,
+    Weather,
     Menu,
     More,
     Tray,
@@ -228,6 +238,11 @@ fn message(args: &[String]) -> &str {
     match args.first().map(String::as_str) {
         Some("--quit") => "quit",
         Some("--windows") => "windows",
+        Some("--clips") => "clips",
+        Some("--emoji") => "emoji",
+        Some("--displays") => "displays",
+        Some("--commands") => "commands",
+        Some("--weather") => "weather",
         Some("--style") => apps::dock::CHANGED,
         // For the window in front, as Win and an arrow do.
         Some("--step") => args.get(1).map(String::as_str).filter(|s| side(s).is_some()).unwrap_or("launcher"),
@@ -295,6 +310,8 @@ fn main() {
             ready();
         }
         launcher::load(cx);
+        clips::init(cx);
+        weather::init(cx);
         if let Err(e) = bar::open(cx) {
             eprintln!("the dock did not open: {e:#}");
             cx.quit();

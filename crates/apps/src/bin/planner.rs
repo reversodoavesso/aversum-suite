@@ -6,9 +6,9 @@ extern crate lang;
 
 use std::{collections::BTreeSet, ffi::OsString, path::{Path, PathBuf}, sync::Arc, time::{Duration, SystemTime}};
 
-use apps::{plan::{self, Book, Entry, Followed, Item, Plan, Whose}, words};
+use apps::{plan::{self, Book, Entry, Followed, Item, Plan, Rule, Subtask, TaskFilter, TaskList, Unit, Whose}, words};
 use gpui::{ExternalPaths, InteractiveElement, PathPromptOptions};
-use kit::{Calendar, CalendarNames, Checkbox, Date, InputEvent, Palette, ScrollArea, Select, Split, empty_state, text_input, tokens::typography};
+use kit::{Calendar, CalendarNames, Checkbox, Date, InputEvent, Palette, ScrollArea, Select, Split, empty_state, text_input, tokens::{radius, typography}};
 use serde_json::json;
 use system::{Need, offers};
 use suite::prelude::*;
@@ -18,6 +18,18 @@ acts! {
     Today,
     Show(usize),
     Side(f32),
+    FilterAll,
+    FilterImportant,
+    FilterList { id: u32 },
+    AddList,
+    RemoveList { id: u32 },
+    ToggleImportant { id: u32 },
+    SetRepeat { id: u32, kind: usize },
+    SetTaskList { id: u32, list: Option<u32> },
+    ExpandTask { id: u32 },
+    AddSubtask { task: u32 },
+    ToggleSubtask { task: u32, sub: u32, on: bool },
+    RemoveSubtask { task: u32, sub: u32 },
     List { year: i32, month: u8 },
     Add { text: String },
     Change { id: u32 },
@@ -42,7 +54,11 @@ pub struct Planner {
     day: Date,
     page: usize,
     side: f32,
+    task_filter: TaskFilter,
+    expanded: Option<u32>,
     new: Entity<InputState>,
+    new_list: Entity<InputState>,
+    new_subtask: Entity<InputState>,
     address: Entity<InputState>,
     /// The item that the field is changing.
     changing: Option<u32>,
@@ -93,14 +109,38 @@ impl Planner {
         if told.title.is_empty() {
             return failed(t!("Diga também o que é, como em \"dentista amanhã às 15h\"."));
         }
+        let default_list = match (id, told.minute, self.page, self.task_filter) {
+            (None, None, 2, TaskFilter::List(lid)) => Some(lid),
+            _ => None,
+        };
+        let default_important = id.is_none() && told.minute.is_none() && self.page == 2 && self.task_filter == TaskFilter::Important;
         if let Some(day) = told.day {
             self.day = day;
         }
         self.page = if told.day.is_none() { 2 } else if self.page == 2 { 0 } else { self.page };
         self.write(cx, move |b| {
-            let new = Item { id: id.unwrap_or_else(|| b.free_id()), title: told.title, day: told.day, minute: told.minute, until: told.until, rule: told.rule, done: None };
+            let new = Item {
+                id: id.unwrap_or_else(|| b.free_id()),
+                title: told.title,
+                day: told.day,
+                minute: told.minute,
+                until: told.until,
+                rule: told.rule,
+                done: None,
+                list: default_list,
+                subtasks: Vec::new(),
+                important: default_important,
+            };
             match b.items.iter_mut().find(|i| i.id == new.id) {
-                Some(old) => *old = Item { done: old.done, ..new },
+                Some(old) => {
+                    *old = Item {
+                        done: old.done,
+                        list: old.list,
+                        subtasks: std::mem::take(&mut old.subtasks),
+                        important: old.important,
+                        ..new
+                    }
+                }
                 None => b.items.push(new),
             }
         });
@@ -166,6 +206,20 @@ impl Part for Planner {
     const INFO: Info = Info::app("planner", m!("Calendário"), IconName::CalendarDays, Group::Apps, 960., 680.)
         .step("1.10 and 4.14", "apps: plan, words and ics")
         .moves(&["day", "today", "show", "side", "change", "keep", "leave", "choose", "warn"])
+        .own(&[
+            "filter-all",
+            "filter-important",
+            "filter-list",
+            "add-list",
+            "remove-list",
+            "toggle-important",
+            "set-repeat",
+            "set-task-list",
+            "expand-task",
+            "add-subtask",
+            "toggle-subtask",
+            "remove-subtask",
+        ])
         .commands(&[
             Command::read("list", "Lists the events and tasks of a month").private().with(r#"{"year":2026,"month":12}"#),
             Command::change("add", "Adds an event or a task told in plain words").with(r#"{"text":"dentista amanhã às 15h"}"#),
@@ -178,9 +232,25 @@ impl Part for Planner {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let new = text_field(t!("Dentista amanhã às 15h"), window, cx);
+        let new_list = text_field(t!("Nova lista"), window, cx);
+        let new_subtask = text_field(t!("Nova subtarefa"), window, cx);
         let address = text_field("https://… .ics", window, cx);
         cx.subscribe_in(&new, window, |this, field, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { .. } if !field.read(cx).value().trim().is_empty() => this.send(Act::Keep, window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }).detach();
+        cx.subscribe_in(&new_list, window, |this, field, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { .. } if !field.read(cx).value().trim().is_empty() => this.send(Act::AddList, window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }).detach();
+        cx.subscribe_in(&new_subtask, window, |this, field, e: &InputEvent, window, cx| match e {
+            InputEvent::PressEnter { .. } if !field.read(cx).value().trim().is_empty() => {
+                if let Some(task) = this.expanded {
+                    this.send(Act::AddSubtask { task }, window, cx);
+                }
+            }
             InputEvent::Change => cx.notify(),
             _ => {}
         }).detach();
@@ -194,7 +264,23 @@ impl Part for Planner {
         }).detach();
         new.update(cx, |f, cx| f.focus(window, cx));
         let today = plan::now().0;
-        let mut this = Self { plan: Feed::Loading, today, day: today, page: 0, side: 300., new, address, changing: None, following: false, stamp: None, dock: true };
+        let mut this = Self {
+            plan: Feed::Loading,
+            today,
+            day: today,
+            page: 0,
+            side: 300.,
+            task_filter: TaskFilter::All,
+            expanded: None,
+            new,
+            new_list,
+            new_subtask,
+            address,
+            changing: None,
+            following: false,
+            stamp: None,
+            dock: true,
+        };
         this.load(cx);
         this.check(cx);
         cx.observe_window_activation(window, |this, window, cx| if window.is_window_active() {
@@ -269,6 +355,95 @@ impl Part for Planner {
             Act::Today => (self.day, self.page) = (self.today, 0),
             Act::Show(page) => self.page = page,
             Act::Side(width) => self.side = width,
+            Act::FilterAll => {
+                self.task_filter = TaskFilter::All;
+                self.page = 2;
+            }
+            Act::FilterImportant => {
+                self.task_filter = TaskFilter::Important;
+                self.page = 2;
+            }
+            Act::FilterList { id } => {
+                self.task_filter = TaskFilter::List(id);
+                self.page = 2;
+            }
+            Act::AddList => {
+                let name = self.new_list.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    return done();
+                }
+                self.new_list.update(cx, |f, cx| f.set_value("", window, cx));
+                self.write(cx, move |b| {
+                    let id = b.free_id();
+                    b.lists.push(TaskList { id, name });
+                });
+            }
+            Act::RemoveList { id } => {
+                if self.task_filter == TaskFilter::List(id) {
+                    self.task_filter = TaskFilter::All;
+                }
+                self.write(cx, move |b| {
+                    b.lists.retain(|l| l.id != id);
+                    for item in &mut b.items {
+                        if item.list == Some(id) {
+                            item.list = None;
+                        }
+                    }
+                });
+            }
+            Act::ToggleImportant { id } => {
+                self.write(cx, move |b| if let Some(i) = b.items.iter_mut().find(|i| i.id == id) {
+                    i.important = !i.important;
+                });
+            }
+            Act::SetRepeat { id, kind } => {
+                let today = self.today;
+                self.write(cx, move |b| if let Some(i) = b.items.iter_mut().find(|i| i.id == id) {
+                    i.rule = match kind {
+                        1 => Some(Rule::every(Unit::Day)),
+                        2 => Some(Rule::every(Unit::Week)),
+                        3 => Some(Rule::every(Unit::Month)),
+                        _ => None,
+                    };
+                    if i.rule.is_some() && i.day.is_none() {
+                        i.day = Some(today);
+                    }
+                });
+            }
+            Act::SetTaskList { id, list } => {
+                self.write(cx, move |b| if let Some(i) = b.items.iter_mut().find(|i| i.id == id) {
+                    i.list = list;
+                });
+            }
+            Act::ExpandTask { id } => {
+                self.expanded = if self.expanded == Some(id) { None } else { Some(id) };
+                self.new_subtask.update(cx, |f, cx| f.set_value("", window, cx));
+            }
+            Act::AddSubtask { task } => {
+                let title = self.new_subtask.read(cx).value().trim().to_owned();
+                if title.is_empty() {
+                    return done();
+                }
+                self.new_subtask.update(cx, |f, cx| f.set_value("", window, cx));
+                self.write(cx, move |b| {
+                    let sub_id = b.free_id();
+                    if let Some(i) = b.items.iter_mut().find(|i| i.id == task) {
+                        i.subtasks.push(Subtask { id: sub_id, title, done: false });
+                    }
+                });
+            }
+            Act::ToggleSubtask { task, sub, on } => {
+                self.write(cx, move |b| {
+                    if let Some(s) = b.items.iter_mut().find(|i| i.id == task).and_then(|i| i.subtasks.iter_mut().find(|s| s.id == sub)) {
+                        s.done = on;
+                    }
+                });
+            }
+            Act::RemoveSubtask { task, sub } => {
+                self.write(cx, move |b| if let Some(i) = b.items.iter_mut().find(|i| i.id == task) {
+                    i.subtasks.retain(|s| s.id != sub);
+                });
+            }
             Act::List { year, month } => {
                 let first = Date::new(year, month, 1).ok_or(Refusal::Failed(t!("Este mês não existe.").into()))?;
                 let Some(plan) = self.plan.get() else { return failed(t!("O calendário ainda não foi lido.")) };
@@ -314,6 +489,9 @@ impl Part for Planner {
                 if self.changing == Some(id) {
                     self.changing = None;
                 }
+                if self.expanded == Some(id) {
+                    self.expanded = None;
+                }
                 self.write(cx, move |b| b.items.retain(|i| i.id != id));
             }
             Act::Follow { address } => {
@@ -358,34 +536,119 @@ impl Planner {
     }
 
     fn entry(&self, plan: &Plan, i: usize, e: &Entry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let about = [e.minute.map(|m| words::time_text(m, e.until)), self.whose(plan, e.whose)].into_iter().flatten().collect::<Vec<_>>().join(", ");
+        let mine_item = match e.whose {
+            Whose::Mine(id, _) => plan.book.items.iter().find(|item| item.id == id),
+            Whose::Followed(_) => None,
+        };
+        let mut parts: Vec<String> = [e.minute.map(|m| words::time_text(m, e.until)), self.whose(plan, e.whose)].into_iter().flatten().collect();
+        if let Some(item) = mine_item && !item.subtasks.is_empty() {
+            let done_count = item.subtasks.iter().filter(|s| s.done).count();
+            let total = item.subtasks.len();
+            parts.push(tf!("{done_count}/{total} subtarefas"));
+        }
+        let about = parts.join(", ");
         // On the page of the day a mark is about that day.
         let task = match e.whose {
             Whose::Mine(id, Some(on)) => Some((id, on)),
             _ => None,
         };
         let mine = if let Whose::Mine(id, _) = e.whose { Some(id) } else { None };
-        self.line(("entry", i), e.title.clone(), about, task, mine, cx)
+        let important = mine_item.is_some_and(|item| item.important);
+        self.line(("entry", i), e.title.clone(), about, task, mine, important, false, cx)
     }
 
-    fn line(&self, id: (&'static str, usize), title: String, about: String, task: Option<(u32, bool)>, mine: Option<u32>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    #[allow(clippy::too_many_arguments)]
+    fn line(&self, id: (&'static str, usize), title: String, about: String, task: Option<(u32, bool)>, mine: Option<u32>, important: bool, show_todo_actions: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::get(cx);
         let off = task.is_some_and(|t| t.1);
-        h_flex().id(id).w_full().min_h(px(48.)).px(space::MD).gap(space::MD).rounded(kit::tokens::radius::MEDIUM).hover(|s| s.bg(p.hover))
+        h_flex().id(id).w_full().min_h(px(48.)).px(space::MD).gap(space::MD).rounded(radius::MEDIUM).hover(|s| s.bg(p.hover))
             .child(match task {
                 Some((id, on)) => div().child(Checkbox::new(("done", id as usize), tf!("Feito: {title}"), on).bare().on_change(pick(cx, move |on| Act::Done { id, on }))),
-                None => div().w(px(3.)).h(px(24.)).rounded(kit::tokens::radius::PILL).bg(p.text_muted),
+                None => div().w(px(3.)).h(px(24.)).rounded(radius::PILL).bg(p.text_muted),
             })
             .child(v_flex().flex_1().min_w_0()
-                .child(typography::BODY.apply(div()).truncate().when(off, |d| d.line_through().text_color(p.text_muted)).child(title))
+                .child(h_flex().gap(space::XS).items_center()
+                    .when(important && !show_todo_actions, |d| d.child(kit::Icon::new(IconName::Star).size(kit::tokens::icon::SM).text_color(p.accent)))
+                    .child(typography::BODY.apply(div()).min_w_0().truncate().when(off, |d| d.line_through().text_color(p.text_muted)).child(title)))
                 .when(!about.is_empty(), |d| d.child(typography::CAPTION.apply(div()).truncate().text_color(p.text_muted).child(about))))
             .when_some(mine, |d, id| d
+                .when(show_todo_actions, |d| d
+                    .child(IconButton::new(("star", id as usize), IconName::Star, if important { t!("Desmarcar importante") } else { t!("Marcar importante") }).selected(important).on_click(press(cx, Act::ToggleImportant { id })))
+                    .child(IconButton::new(("expand", id as usize), IconName::ListTree, t!("Detalhes e subtarefas")).selected(self.expanded == Some(id)).on_click(press(cx, Act::ExpandTask { id }))))
                 .child(IconButton::new(("change", id as usize), IconName::Pencil, t!("Alterar")).on_click(press(cx, Act::Change { id })))
                 .child(IconButton::new(("remove", id as usize), IconName::Trash, t!("Apagar")).on_click(press(cx, Act::Remove { id }))))
     }
 
+    fn task_details(&self, plan: &Plan, item: &Item, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = Palette::get(cx);
+        let id = item.id;
+        let repeat_idx = match item.rule.as_ref().map(|r| r.unit) {
+            Some(Unit::Day) => 1,
+            Some(Unit::Week) => 2,
+            Some(Unit::Month) => 3,
+            _ => 0,
+        };
+        let mut list_names = vec![t!("Sem lista").to_owned()];
+        let mut list_ids: Vec<Option<u32>> = vec![None];
+        for l in &plan.book.lists {
+            list_names.push(l.name.clone());
+            list_ids.push(Some(l.id));
+        }
+        let chosen_list = list_ids.iter().position(|x| *x == item.list).unwrap_or(0);
+        let sub_text = self.new_subtask.read(cx).value().to_string();
+
+        let subtasks = v_flex().gap(space::XS).children(item.subtasks.iter().map(|s| {
+            let sub_id = s.id;
+            let done = s.done;
+            let title = s.title.clone();
+            h_flex().gap(space::SM).items_center()
+                .child(Checkbox::new(("sub-done", sub_id as usize), tf!("Feito: {title}"), done).bare().on_change(pick(cx, move |on| Act::ToggleSubtask { task: id, sub: sub_id, on })))
+                .child(typography::BODY.apply(div()).flex_1().min_w_0().truncate().when(done, |d| d.line_through().text_color(p.text_muted)).child(title))
+                .child(IconButton::new(("sub-rm", sub_id as usize), IconName::X, t!("Remover subtarefa")).on_click(press(cx, Act::RemoveSubtask { task: id, sub: sub_id })))
+        }).collect::<Vec<_>>());
+
+        div().pl(px(36.)).pr(space::MD).pb(space::SM).child(
+            v_flex().p(space::MD).gap(space::SM).rounded(radius::MEDIUM).bg(p.pane).border_1().border_color(p.border)
+                .child(h_flex().gap(space::MD).items_center().justify_between()
+                    .child(typography::CAPTION.apply(div()).text_color(p.text_muted).child(t!("Repetir")))
+                    .child(Segmented::new(format!("repeat-{id}"), [t!("Nunca"), t!("Diária"), t!("Semanal"), t!("Mensal")], repeat_idx)
+                        .on_select(pick(cx, move |kind| Act::SetRepeat { id, kind }))))
+                .when(!plan.book.lists.is_empty(), |d| d.child(
+                    h_flex().gap(space::MD).items_center().justify_between()
+                        .child(typography::CAPTION.apply(div()).text_color(p.text_muted).child(t!("Lista")))
+                        .child(div().w(px(200.)).child(Select::new(format!("task-list-{id}"), t!("Lista"), list_names, Some(chosen_list))
+                            .on_select(pick(cx, move |i: usize| Act::SetTaskList { id, list: list_ids.get(i).copied().flatten() }))))))
+                .when(!item.subtasks.is_empty(), |d| d.child(subtasks))
+                .child(h_flex().gap(space::SM)
+                    .child(div().flex_1().min_w_0().child(text_input(&self.new_subtask, cx)))
+                    .child(Button::new(("add-sub", id as usize), t!("Adicionar")).disabled(sub_text.trim().is_empty()).on_click(press(cx, Act::AddSubtask { task: id }))))
+        ).into_any_element()
+    }
+
+    fn task_about(&self, plan: &Plan, i: &Item) -> String {
+        let mut parts = Vec::new();
+        if let Some(d) = i.day {
+            if d < self.today && !i.is_done_on(self.today) {
+                parts.push(tf!("era para {}", words::day_text(d, self.today)));
+            } else {
+                parts.push(words::day_text(d, self.today));
+            }
+        }
+        if let Some(rule) = &i.rule {
+            parts.push(words::rule_text(rule));
+        }
+        if let Some(lid) = i.list && self.task_filter != TaskFilter::List(lid) && let Some(list) = plan.book.lists.iter().find(|l| l.id == lid) {
+            parts.push(list.name.clone());
+        }
+        if !i.subtasks.is_empty() {
+            let done_count = i.subtasks.iter().filter(|s| s.done).count();
+            let total = i.subtasks.len();
+            parts.push(tf!("{done_count}/{total} subtarefas"));
+        }
+        parts.join(", ")
+    }
+
     fn page(&self, plan: &Plan, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let late = |i: &Item| i.day.map(|d| tf!("era para {}", words::day_text(d, self.today))).unwrap_or_default();
         let body = match self.page {
             0 => {
                 let all = plan.between(self.day, self.day);
@@ -414,14 +677,58 @@ impl Planner {
                 }).collect::<Vec<_>>())
             }
             _ => {
-                let all = plan.waiting(self.today);
+                let all = plan.tasks_for(self.today, self.task_filter);
                 if all.is_empty() {
                     return empty_state(IconName::ListChecks, t!("Nada por fazer"), t!("Uma tarefa sem dia fica aqui até ser feita."), cx).into_any_element();
                 }
-                v_flex().gap(space::XS).children(all.into_iter().map(|i| self.line(("task", i.id as usize), i.title.clone(), late(i), Some((i.id, i.done.is_some())), Some(i.id), cx)).collect::<Vec<_>>())
+                let mut rows = Vec::new();
+                for i in all {
+                    let about = self.task_about(plan, i);
+                    let done = i.is_done_on(self.today);
+                    rows.push(self.line(("task", i.id as usize), i.title.clone(), about, Some((i.id, done)), Some(i.id), i.important, true, cx).into_any_element());
+                    if self.expanded == Some(i.id) {
+                        rows.push(self.task_details(plan, i, cx));
+                    }
+                }
+                v_flex().gap(space::XS).children(rows)
             }
         };
         ScrollArea::new("page", body).into_any_element()
+    }
+
+    fn lists(&self, plan: &Plan, cx: &mut Context<Self>) -> gpui::Div {
+        let p = Palette::get(cx);
+        let list_name = self.new_list.read(cx).value().to_string();
+        let count_badge = |n: usize| typography::CAPTION.apply(div()).text_color(p.text_muted).child(n.to_string());
+        let all_count = plan.open_task_count(self.today, TaskFilter::All);
+        let imp_count = plan.open_task_count(self.today, TaskFilter::Important);
+        let custom = plan.book.lists.iter().map(|l| {
+            let id = l.id;
+            let n = plan.open_task_count(self.today, TaskFilter::List(id));
+            ListRow::new(("list", id as usize), l.name.clone())
+                .icon(IconName::List)
+                .selected(self.page == 2 && self.task_filter == TaskFilter::List(id))
+                .trailing(h_flex().gap(space::XS).items_center()
+                    .child(count_badge(n))
+                    .child(IconButton::new(("rm-list", id as usize), IconName::X, t!("Apagar lista")).on_click(press(cx, Act::RemoveList { id }))))
+                .on_click(press(cx, Act::FilterList { id }))
+        }).collect::<Vec<_>>();
+        v_flex().gap(space::XS)
+            .child(section_label(t!("Listas"), cx))
+            .child(ListRow::new("filter-all", t!("Todas as tarefas"))
+                .icon(IconName::ListChecks)
+                .selected(self.page == 2 && self.task_filter == TaskFilter::All)
+                .trailing(count_badge(all_count))
+                .on_click(press(cx, Act::FilterAll)))
+            .child(ListRow::new("filter-important", t!("Importantes"))
+                .icon(IconName::Star)
+                .selected(self.page == 2 && self.task_filter == TaskFilter::Important)
+                .trailing(count_badge(imp_count))
+                .on_click(press(cx, Act::FilterImportant)))
+            .children(custom)
+            .child(h_flex().gap(space::XS).pt(space::XS)
+                .child(div().flex_1().min_w_0().child(text_input(&self.new_list, cx)))
+                .child(IconButton::new("add-list", IconName::Plus, t!("Criar lista")).disabled(list_name.trim().is_empty()).on_click(press(cx, Act::AddList))))
     }
 
     fn calendars(&self, plan: &Plan, cx: &mut Context<Self>) -> gpui::Div {
@@ -455,6 +762,7 @@ impl Render for Planner {
             .on_select(pick(cx, |d: Date| Act::Day { year: d.year, month: d.month, day: d.day }));
         let side = column().child(ScrollArea::new("side", v_flex().gap(space::MD).child(month)
             .child(Button::new("today", t!("Hoje")).kind(ButtonKind::Ghost).on_click(press(cx, Act::Today)))
+            .children(plan.as_ref().map(|p| self.lists(p, cx)))
             .children(plan.as_ref().map(|p| self.calendars(p, cx)))));
 
         let text = self.new.read(cx).value();
@@ -476,13 +784,26 @@ impl Render for Planner {
             None => self.plan.show(IconName::CalendarDays, cx, |_| div()),
         };
         let heading = words::day_text(self.day, self.today);
+        let page_title = match self.page {
+            0 => capital(&heading),
+            2 => match self.task_filter {
+                TaskFilter::All => lang::say(PAGES[2]).to_owned(),
+                TaskFilter::Important => t!("Importantes").to_owned(),
+                TaskFilter::List(id) => plan
+                    .as_ref()
+                    .and_then(|p| p.book.lists.iter().find(|l| l.id == id))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_else(|| lang::say(PAGES[2]).to_owned()),
+            },
+            _ => lang::say(PAGES[self.page]).to_owned(),
+        };
         let main = column()
             .child(v_flex().gap(space::XS)
                 .child(row().child(div().flex_1().child(text_input(&self.new, cx)))
                     .when(self.changing.is_some(), |d| d.child(Button::new("leave", t!("Cancelar")).kind(ButtonKind::Ghost).on_click(press(cx, Act::Leave))))
                     .child(Button::new("add", if self.changing.is_some() { t!("Salvar") } else { t!("Adicionar") }).kind(ButtonKind::Primary).disabled(empty || told.title.is_empty()).on_click(press(cx, Act::Keep))))
                 .child(muted(read, cx)))
-            .child(row().child(typography::TITLE.apply(div()).flex_1().child(if self.page == 0 { capital(&heading) } else { lang::say(PAGES[self.page]).to_owned() }))
+            .child(row().child(typography::TITLE.apply(div()).flex_1().child(page_title))
                 .child(Segmented::new("show", PAGES.map(lang::say), self.page).on_select(pick(cx, Act::Show))))
             .child(v_flex().flex_1().min_h_0().child(list));
         div().id("planner").size_full()
@@ -512,7 +833,7 @@ mod tests {
     #[test]
     fn a_list_tells_the_ids() {
         use super::*;
-        let item = |id, day: Option<Date>, minute| Item { id, title: format!("i{id}"), day, minute, until: None, rule: None, done: None };
+        let item = |id, day: Option<Date>, minute| Item { id, title: format!("i{id}"), day, minute, until: None, rule: None, done: None, list: None, subtasks: Vec::new(), important: false };
         let mut plan = Plan::default();
         plan.book.items = vec![item(3, Date::new(2026, 12, 26), Some(905)), item(4, None, None), item(5, Date::new(2027, 1, 1), None)];
         let all = listed(&plan, Date::new(2026, 12, 1).unwrap());

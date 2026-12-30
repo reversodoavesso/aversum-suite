@@ -53,11 +53,27 @@ pub struct Settings {
     pub tray: bool,
     /// Those of them that are always in sight.
     pub tray_shown: Vec<String>,
+    /// Optional city name for the dock's weather card (empty = disabled unless location is on).
+    #[serde(default)]
+    pub weather_city: String,
+    /// Allow the dock's weather card to use Windows' approximate location.
+    #[serde(default)]
+    pub weather_location: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { tiling: false, gap: 8, snap: true, keys: true, switcher: true, tray: true, tray_shown: Vec::new() }
+        Self {
+            tiling: false,
+            gap: 8,
+            snap: true,
+            keys: true,
+            switcher: true,
+            tray: true,
+            tray_shown: Vec::new(),
+            weather_city: String::new(),
+            weather_location: false,
+        }
     }
 }
 

@@ -859,6 +859,48 @@ impl FolderView {
         if mp.convert && !in_archive && let Some(rows) = convert_rows(items) {
             v.push(Item::sub(t!("Dönüştür"), icon(L::Replace), rows));
         }
+        // quick checksum verify (Properties -> Hashes) and one-click background SHA-256 copy for a single local file
+        if items.len() == 1
+            && !single_dir
+            && !in_archive
+            && !rf_win::sftp::is_sftp(&items[0])
+            && !rf_win::ftp::is_ftp(&items[0])
+        {
+            let file_for_props = items[0].clone();
+            let file_for_copy = items[0].clone();
+            let images = self.images.clone();
+            v.push(
+                Item::action(t!("Hash hesapla (MD5, SHA…)"), icon(L::Hash), move |_, cx| {
+                    crate::properties_view::open_hashes(file_for_props.clone(), images.clone(), cx);
+                })
+                .side(L::Copy, t!("SHA-256 kopyala"), false, move |_, cx| {
+                    let path = file_for_copy.clone();
+                    let digest = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+                    let digest_bg = digest.clone();
+                    let id_slot = std::rc::Rc::new(std::cell::Cell::new(0u64));
+                    let id_done = id_slot.clone();
+                    let id = crate::status_center::start_with_id(
+                        cx,
+                        t!("SHA-256 kopyala").to_string(),
+                        move |_| {
+                            let hex = rf_win::hash::sha256(&path)?;
+                            *digest_bg.lock().unwrap_or_else(|e| e.into_inner()) = Some(hex);
+                            Ok(true)
+                        },
+                        Some(Box::new(move |ok, cx| {
+                            if ok && let Some(hex) = digest.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(hex));
+                                let op_id = id_done.get();
+                                if op_id != 0 {
+                                    crate::status_center::set_result(cx, op_id, Some(t!("SHA-256 panoya kopyalandı").to_string()), None);
+                                }
+                            }
+                        })),
+                    );
+                    id_slot.set(id);
+                }),
+            );
+        }
         // a .torrent file, with HyperDownload installed: downloaded next to it
         if items.len() == 1
             && items[0].extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent"))
