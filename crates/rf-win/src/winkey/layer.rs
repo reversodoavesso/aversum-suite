@@ -44,7 +44,7 @@
 
 use std::sync::Arc;
 
-use super::machine::{VK_D, VK_E, VK_I, VK_LWIN, VK_X, VK_OEM_PERIOD, VK_R, VK_RWIN, VK_S, VK_SPACE, VK_V, WinMachine, WinOutcome};
+use super::machine::{VK_D, VK_E, VK_I, VK_LWIN, VK_OEM_PERIOD, VK_P, VK_R, VK_RWIN, VK_S, VK_SNAPSHOT, VK_SPACE, VK_V, VK_X, WinMachine, WinOutcome};
 use super::mask::MaskSender;
 use super::shared::PanelMode;
 use super::queue::{ClipKey, EmojiKey, Posted, VolumeKey};
@@ -86,7 +86,7 @@ pub struct KeyLayer {
     /// None while up, otherwise whether we took the first press. Repeats and release follow it.
     remote_keys: [Option<bool>; 2],
     /// The keys whose press was swallowed and whose release is still to come, indexed by `combo_slot`.
-    combo_down: [bool; 27],
+    combo_down: [bool; 28],
     /// The mask key was sent for the current Windows-key hold because a chord of ours took a key.
     combo_masked: bool,
     /// The clipboard panel's keys whose press was swallowed and whose release is still to come, indexed by `ClipKey::index`.
@@ -96,6 +96,8 @@ pub struct KeyLayer {
     lock_down: [bool; 2],
     /// The Esc of Ctrl+Shift+Esc was swallowed and its release is still to come (rule 10).
     task_manager_down: bool,
+    /// PrintScreen was swallowed and its release is still to come.
+    print_screen_down: bool,
     /// The volume keys whose press was swallowed (rule 11).
     volume_down: [bool; 3],
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
@@ -115,13 +117,14 @@ impl KeyLayer {
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
             remote_win: [false; 2],
             remote_keys: [None; 2],
-            combo_down: [false; 27],
+            combo_down: [false; 28],
             combo_masked: false,
             clip_down: [None; ClipKey::ALL.len()],
             text_down: [0; 256],
             locks: [false; 2],
             lock_down: [false; 2],
             task_manager_down: false,
+            print_screen_down: false,
             volume_down: [false; 3],
             probe: None,
         }
@@ -295,6 +298,9 @@ impl KeyLayer {
                         || (c == super::machine::Combo::Search && win_key && self.shared.search_on())
                         || (c == super::machine::Combo::Settings && win_key && self.shared.settings_on())
                         || (c == super::machine::Combo::Snip && win_key && self.shared.snip_on())
+                        || (c == super::machine::Combo::Displays && win_key && self.shared.displays_on())
+                        || (c == super::machine::Combo::SystemMenu && win_key && self.shared.system_menu_on())
+                        || (c == super::machine::Combo::Run && win_key && self.shared.run_on())
                         || (win_key && self.shared.panel_on(c)) =>
                 {
                     // A failed post must leave both halves of the shortcut to Windows.
@@ -348,6 +354,11 @@ impl KeyLayer {
 
         // ---- Ctrl+Shift+Esc
         if let Some(taken) = self.task_manager_step(k, stand_down, log_only) {
+            return taken;
+        }
+
+        // ---- PrintScreen
+        if let Some(taken) = self.print_screen_step(k, stand_down, log_only) {
             return taken;
         }
 
@@ -475,6 +486,33 @@ impl KeyLayer {
         }
         self.task_manager_down = true;
         self.shared.post(Posted::TaskManager);
+        Some(!log_only)
+    }
+
+    /// Plain PrintScreen when `capture` owns screen capture. Release follows press regardless of state.
+    fn print_screen_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> Option<bool> {
+        if k.vk != VK_SNAPSHOT {
+            return None;
+        }
+        if !k.down {
+            if self.print_screen_down && !k.injected() {
+                self.print_screen_down = false;
+                return Some(!log_only);
+            }
+            return None;
+        }
+        if k.injected() || k.late {
+            return None;
+        }
+        if self.print_screen_down {
+            return Some(!log_only);
+        }
+        let alt = k.flags & LLKHF_ALTDOWN != 0;
+        if stand_down || !self.shared.print_screen_on() || k.mods.ctrl() || k.mods.shift() || alt || self.win.any_down() {
+            return None;
+        }
+        self.print_screen_down = true;
+        self.shared.post(Posted::WinCombo(super::machine::Combo::Snip));
         Some(!log_only)
     }
 
@@ -614,6 +652,8 @@ fn combo_slot(vk: u32) -> Option<usize> {
         super::machine::VK_N => Some(22),
         // (Win and the arrows: 23 to 26)
         super::machine::VK_LEFT..=super::machine::VK_DOWN => Some(23 + (vk - super::machine::VK_LEFT) as usize),
+        // (Win+P: monitor projection panel)
+        VK_P => Some(27),
         _ => None,
     }
 }
@@ -2666,5 +2706,103 @@ mod tests {
         r.feed.push_raw(VK_V, 0x2F, 0, false);
         r.win_up(VK_LWIN);
         assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::InputPanel(View::Clipboard))]);
+    }
+
+    #[test]
+    fn win_x_win_r_and_win_p_follow_their_own_flags_without_combos_on() {
+        use crate::winkey::machine::{Combo, VK_P, VK_R, VK_X};
+        const SCAN_X: u32 = 0x2D;
+        const SCAN_R: u32 = 0x13;
+        const SCAN_P: u32 = 0x19;
+
+        let mut r = rig_with(true, false, false);
+        r.shared.set_combos(false);
+        let press = |r: &mut Rig, vk: u32, scan: u32| {
+            r.win_down(VK_LWIN);
+            let taken = (r.feed.push_raw(vk, scan, 0, true), r.feed.push_raw(vk, scan, 0, false));
+            r.win_up(VK_LWIN);
+            taken
+        };
+
+        // Disabled by default when combos_on is false.
+        for (vk, scan) in [(VK_X, SCAN_X), (VK_R, SCAN_R), (VK_P, SCAN_P)] {
+            assert_eq!(press(&mut r, vk, scan), (false, false), "off: {vk:#x} passes");
+        }
+        assert!(r.posted().is_empty());
+        assert_eq!(r.mask.sent(), 0);
+
+        // Each flag works independently without combos_on.
+        r.shared.set_system_menu(true);
+        assert_eq!(press(&mut r, VK_X, SCAN_X), (true, true));
+        assert_eq!(press(&mut r, VK_R, SCAN_R), (false, false));
+        assert_eq!(press(&mut r, VK_P, SCAN_P), (false, false));
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::SystemMenu)]);
+
+        r.shared.set_run(true);
+        assert_eq!(press(&mut r, VK_R, SCAN_R), (true, true));
+        assert_eq!(press(&mut r, VK_P, SCAN_P), (false, false));
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Run)]);
+
+        r.shared.set_displays(true);
+        assert_eq!(press(&mut r, VK_P, SCAN_P), (true, true));
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Displays)]);
+        assert_eq!(r.mask.sent(), 3);
+
+        // Release still follows press after a stale heartbeat (fail-open for new presses).
+        r.win_down(VK_LWIN);
+        assert!(r.feed.push_raw(VK_P, SCAN_P, 0, true));
+        r.clock.set(r.clock.now_ms() + STALE_AFTER_MS + 1);
+        assert!(r.feed.push_raw(VK_P, SCAN_P, 0, false), "release follows swallowed press");
+        r.win_up(VK_LWIN);
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Displays)]);
+
+        // New presses while stale fail open.
+        for (vk, scan) in [(VK_X, SCAN_X), (VK_R, SCAN_R), (VK_P, SCAN_P)] {
+            assert_eq!(press(&mut r, vk, scan), (false, false), "stale: {vk:#x} fails open");
+        }
+        assert!(r.posted().is_empty());
+    }
+
+    #[test]
+    fn print_screen_follows_flag_fails_open_and_release_follows_press() {
+        use crate::winkey::machine::{Combo, VK_SNAPSHOT};
+        const SCAN_PRTSC: u32 = 0x37;
+
+        let mut r = rig_with(false, false, false);
+        r.shared.set_combos(false);
+
+        // Off by default.
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, true));
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, false));
+        assert!(r.posted().is_empty());
+
+        // Enabled independently of win_on and combos_on.
+        r.shared.set_print_screen(true);
+        assert!(r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, true));
+        assert!(r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, true), "auto-repeat swallowed");
+        assert!(r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, false));
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Snip)]);
+
+        // Modifiers or Win held pass through.
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, ALT_DOWN, true));
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, ALT_DOWN, false));
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, true);
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, true));
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, false));
+        r.feed.push_raw(VK_LCONTROL, 0x1D, 0, false);
+        assert!(r.posted().is_empty());
+
+        // Injected passes through.
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, LLKHF_INJECTED, true));
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, LLKHF_INJECTED, false));
+        assert!(r.posted().is_empty());
+
+        // Release follows press even after going stale; subsequent press fails open.
+        assert!(r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, true));
+        r.clock.set(r.clock.now_ms() + STALE_AFTER_MS + 1);
+        assert!(r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, false));
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, true));
+        assert!(!r.feed.push_raw(VK_SNAPSHOT, SCAN_PRTSC, 0, false));
+        assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::Snip)]);
     }
 }

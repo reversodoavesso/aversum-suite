@@ -477,6 +477,22 @@ fn close_dock(root: &Path) {
     }
 }
 
+/// Immediately synchronize the running dock with taskbar hiding and shortcut replacement flags.
+pub fn sync_dock(root: &Path, dock_now_on: bool, dock_was_on: bool) {
+    if place::sandbox().is_some() {
+        return;
+    }
+    let Some(dock) = catalog::installed(root, "dock") else { return };
+    if dock_now_on {
+        let _ = std::process::Command::new(&dock).arg("--taskbar-on").spawn();
+    } else if dock_was_on {
+        let _ = std::process::Command::new(&dock).arg("--taskbar-off").status();
+    }
+    if apps::dock_runs() {
+        let _ = std::process::Command::new(&dock).arg("--settings").spawn();
+    }
+}
+
 /// The dock as it is now in its folder, in the place of the one that runs.
 pub fn restart_dock() -> std::io::Result<()> {
     let root = place::root();
@@ -659,13 +675,19 @@ pub fn run(source: &Source, plan: &Plan, told: &Told) -> Report {
     }
     tell(told, t!("Entrando no lugar dos aplicativos do Windows"), 0.82);
     let left: Vec<_> = catalog::items().filter(|i| !plan.install.contains(i.id) && catalog::installed(&root, i.id).is_some()).collect();
-    let dock_goes = left.iter().any(|i| i.id == "dock") || registry::is_on("dock") && !plan.replace.contains("dock");
+    let dock_removed = left.iter().any(|i| i.id == "dock");
+    let dock_was_on = registry::is_on("dock");
+    let dock_now_on = plan.install.contains("dock") && plan.replace.contains("dock");
     // The place is given back first: nothing may point at a program that is no longer there.
     if let Err(e) = registry::apply(&root, &plan.replace) {
         report.failed.push(tf!("Uma substituição não funcionou: {e:#}"));
     }
-    if dock_goes {
+    if dock_removed {
+        // Never leave Winlogon\Shell pointing at a guard that is about to be removed.
+        registry::undo_shell();
         close_dock(&root);
+    } else {
+        sync_dock(&root, dock_now_on, dock_was_on);
     }
     for item in left {
         for (_, file) in catalog::files(item.id) {
@@ -721,6 +743,7 @@ pub fn uninstall(told: &Told) -> Report {
         }
     };
     tell(told, t!("Devolvendo o lugar aos aplicativos do Windows"), 0.1);
+    registry::undo_shell();
     if let Err(e) = registry::apply(&root, &BTreeSet::new()) {
         report.failed.push(tf!("O Windows não voltou ao que era, e por isso os programas ficaram: {e:#}"));
         return report;

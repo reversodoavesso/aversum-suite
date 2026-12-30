@@ -156,6 +156,8 @@ const CODE_COMBO_NOTIFICATIONS: u32 = 25;
 const CODE_TASK_MANAGER: u32 = 26;
 /// Win and an arrow: this and the three after it.
 const CODE_COMBO_ARROW: u32 = 27;
+/// Win+P: monitor projection panel.
+const CODE_COMBO_DISPLAYS: u32 = 31;
 /// The volume keys: this and the two after it, above the chord codes.
 const CODE_VOLUME: u32 = 0x30;
 
@@ -210,6 +212,7 @@ impl Posted {
             Posted::WinCombo(Combo::ControlCentre) => CODE_COMBO_CONTROL_CENTRE,
             Posted::WinCombo(Combo::Notifications) => CODE_COMBO_NOTIFICATIONS,
             Posted::WinCombo(Combo::Arrow(dir)) => CODE_COMBO_ARROW + dir as u32,
+            Posted::WinCombo(Combo::Displays) => CODE_COMBO_DISPLAYS,
             Posted::ClipKey(k) => CODE_CLIP + k.index() as u32,
             Posted::EmojiKey { key, session } => {
                 let tag = u64::from(session) << 16;
@@ -252,6 +255,7 @@ impl Posted {
             CODE_COMBO_CONTROL_CENTRE => Some(Posted::WinCombo(Combo::ControlCentre)),
             CODE_COMBO_NOTIFICATIONS => Some(Posted::WinCombo(Combo::Notifications)),
             CODE_TASK_MANAGER => Some(Posted::TaskManager),
+            CODE_COMBO_DISPLAYS => Some(Posted::WinCombo(Combo::Displays)),
             c @ CODE_COMBO_ARROW..=30 => Some(Posted::WinCombo(Combo::Arrow([Dir::Left, Dir::Right, Dir::Up, Dir::Down][(c - CODE_COMBO_ARROW) as usize]))),
             c @ CODE_COMBO_APP..=14 => Some(Posted::WinCombo(Combo::App((c - CODE_COMBO_APP) as u8))),
             c @ CODE_EMOJI_KEY..=0x5B => emoji(EmojiKey::Nav(ClipKey::ALL[(c - CODE_EMOJI_KEY) as usize])),
@@ -417,6 +421,8 @@ mod tests {
         assert!(Posted::WinCombo(Combo::NextLayout).encode() < u64::from(CODE_CHORD), "the layout key stays below the chords' codes");
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Settings).encode()), Some(Posted::WinCombo(Combo::Settings)));
         assert!(Posted::WinCombo(Combo::Settings).encode() < u64::from(CODE_CHORD), "Win+I stays below the chords' codes");
+        assert_eq!(Posted::decode(Posted::WinCombo(Combo::Displays).encode()), Some(Posted::WinCombo(Combo::Displays)));
+        assert!(Posted::WinCombo(Combo::Displays).encode() < u64::from(CODE_CHORD), "Win+P stays below the chords' codes");
         for view in [View::Emoji, View::Clipboard] {
             let p = Posted::WinCombo(Combo::InputPanel(view));
             assert_eq!(Posted::decode(p.encode()), Some(p));

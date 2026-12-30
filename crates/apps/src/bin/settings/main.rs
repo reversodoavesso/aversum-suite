@@ -93,6 +93,7 @@ acts! {
     // The dock
     DockStyle { dock: apps::dock::Dock },
     DockDoes(dock::Does),
+    DockShell(bool),
     // Power
     PowerMode(usize),
     PowerPlan(String),
@@ -282,7 +283,7 @@ impl Part for Settings {
     type Act = Act;
     const INFO: Info = Info::app("settings", m!("Ajustes"), IconName::SlidersHorizontal, Group::System, 940., 680.)
         .step("3.3 3.3a 3.3b 3.3c 3.3d 3.3e 3.3f 3.3g 3.3h 3.3i 3.4 3.5 3.7 3.8", "rf-win: control, sysstatus, settingscat; kit::style")
-        .moves(&["page", "side", "open-found", "choose-picture", "programs-view", "choose-program", "dock-does"])
+        .moves(&["page", "side", "open-found", "choose-picture", "programs-view", "choose-program", "dock-does", "dock-shell"])
         .commands(&[
             Command::read("open-in-windows", "Opens a page of Windows' own settings").with(r#"{"page":"ms-settings:display"}"#),
             Command::change("try-mode", "Shows a resolution and refresh rate on a monitor for 15 seconds, unless they are kept")
@@ -469,6 +470,7 @@ impl Part for Settings {
             Act::Dark(_) | Act::Text(_) | Act::ChoosePicture | Act::Picture { .. } | Act::Fill(_) => self.look_act(act, cx),
             Act::DockStyle { dock } => self.wear_dock(dock, cx),
             Act::DockDoes(does) => self.tell_dock(does, cx),
+            Act::DockShell(on) => self.set_dock_shell(on, cx),
             Act::PowerMode(_) | Act::PowerPlan(_) | Act::PowerButton { .. } | Act::Hibernation(_) | Act::ScreenOff { .. } | Act::SleepAfter { .. } | Act::LockAfter(_) => self.power_act(act, cx),
             Act::Quiet(_) | Act::AppNotices { .. } => self.notices_act(act, cx),
             Act::ProgramsView(_) | Act::ChooseProgram(_) | Act::Programs | Act::Uninstall { .. } | Act::LookForUpdates | Act::UpdateProgram { .. } | Act::FindProgram { .. } | Act::InstallProgram { .. } | Act::RefreshFeatures | Act::ToggleFeature { .. } => return self.programs_act(act, cx),

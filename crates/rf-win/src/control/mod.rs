@@ -2,6 +2,7 @@
 //! Everything here can take a moment: off the interface thread.
 
 pub mod cleanup;
+pub mod defaults;
 pub mod display;
 pub mod features;
 pub mod gamepad;

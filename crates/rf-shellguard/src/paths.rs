@@ -5,10 +5,15 @@ use std::path::{Path, PathBuf};
 
 use crate::statefile::ShellStateFile;
 
+/// Default state folder under `%APPDATA%` for the suite.
+pub const SUITE_DIR: &str = "Aversum";
+/// Primary shell host binary next to the guard.
+pub const DOCK_FILE: &str = "Aversum Dock.exe";
+/// Legacy fallback shell host binary next to the guard.
 pub const HOST_FILE: &str = "suitefiles.exe";
 
 /// The folder holding `shell-state.json`: `--state-dir`, else `SUITEFILES_CONFIG_DIR` (tests, portable use),
-/// else `%APPDATA%\suitefiles`, the same place the app keeps its settings.
+/// else `SUITE_DATA_DIR`, else `%APPDATA%\Aversum`.
 pub fn state_dir(arg: Option<&Path>, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
     if let Some(d) = arg.filter(|d| !d.as_os_str().is_empty()) {
         return d.to_path_buf();
@@ -16,8 +21,11 @@ pub fn state_dir(arg: Option<&Path>, env: &dyn Fn(&str) -> Option<OsString>) -> 
     if let Some(d) = env("SUITEFILES_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
+    if let Some(d) = env("SUITE_DATA_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
     match env("APPDATA").filter(|d| !d.is_empty()) {
-        Some(d) => PathBuf::from(d).join("suitefiles"),
+        Some(d) => PathBuf::from(d).join(SUITE_DIR),
         // No APPDATA (it should always be set at sign-in): next to the guard.
         None => PathBuf::from("."),
     }
@@ -36,8 +44,8 @@ pub fn choose_state_dir(arg: Option<&Path>, test_mode: bool, env: &dyn Fn(&str) 
     }
 }
 
-/// The shell host program: `--host`, else the `host_exe` key the Settings switch wrote, else `suitefiles.exe`
-/// in the guard's own folder.
+/// The shell host program: `--host`, else the `host_exe` key written to `shell-state.json`, else `Aversum Dock.exe`
+/// in the guard's own folder (falling back to `suitefiles.exe` if only the legacy host is present there).
 pub fn host_exe(arg: Option<&Path>, state: &ShellStateFile, current_exe: Option<&Path>) -> PathBuf {
     if let Some(p) = arg {
         return p.to_path_buf();
@@ -45,7 +53,18 @@ pub fn host_exe(arg: Option<&Path>, state: &ShellStateFile, current_exe: Option<
     if let Some(p) = state.host_exe() {
         return PathBuf::from(p);
     }
-    current_exe.and_then(Path::parent).map(|d| d.join(HOST_FILE)).unwrap_or_else(|| PathBuf::from(HOST_FILE))
+    if let Some(dir) = current_exe.and_then(Path::parent) {
+        let dock = dir.join(DOCK_FILE);
+        if dock.is_file() {
+            return dock;
+        }
+        let legacy = dir.join(HOST_FILE);
+        if legacy.is_file() {
+            return legacy;
+        }
+        return dock;
+    }
+    PathBuf::from(DOCK_FILE)
 }
 
 #[cfg(test)]
@@ -58,13 +77,15 @@ mod tests {
 
     #[test]
     fn state_dir_order() {
-        let env = env_of(&[("SUITEFILES_CONFIG_DIR", "C:\\cfg"), ("APPDATA", "C:\\roaming")]);
+        let env = env_of(&[("SUITEFILES_CONFIG_DIR", "C:\\cfg"), ("SUITE_DATA_DIR", "C:\\data"), ("APPDATA", "C:\\roaming")]);
         assert_eq!(state_dir(Some(Path::new("D:\\x")), &env), PathBuf::from("D:\\x"));
         assert_eq!(state_dir(None, &env), PathBuf::from("C:\\cfg"));
+        let env = env_of(&[("SUITE_DATA_DIR", "C:\\data"), ("APPDATA", "C:\\roaming")]);
+        assert_eq!(state_dir(None, &env), PathBuf::from("C:\\data"));
         let env = env_of(&[("APPDATA", "C:\\roaming")]);
-        assert_eq!(state_dir(None, &env), PathBuf::from("C:\\roaming").join("suitefiles"));
+        assert_eq!(state_dir(None, &env), PathBuf::from("C:\\roaming").join(SUITE_DIR));
         let env = env_of(&[("SUITEFILES_CONFIG_DIR", ""), ("APPDATA", "C:\\roaming")]);
-        assert_eq!(state_dir(Some(Path::new("")), &env), PathBuf::from("C:\\roaming").join("suitefiles"));
+        assert_eq!(state_dir(Some(Path::new("")), &env), PathBuf::from("C:\\roaming").join(SUITE_DIR));
         assert_eq!(state_dir(None, &env_of(&[])), PathBuf::from("."));
     }
 
@@ -84,10 +105,24 @@ mod tests {
     fn host_order() {
         let mut state = ShellStateFile::empty();
         let exe = Path::new("C:\\g\\guard.exe");
-        assert_eq!(host_exe(None, &state, Some(exe)), PathBuf::from("C:\\g").join(HOST_FILE));
-        state.set_host_exe("C:\\app\\suitefiles.exe");
-        assert_eq!(host_exe(None, &state, Some(exe)), PathBuf::from("C:\\app\\suitefiles.exe"));
+        assert_eq!(host_exe(None, &state, Some(exe)), PathBuf::from("C:\\g").join(DOCK_FILE));
+        state.set_host_exe("C:\\app\\Aversum Dock.exe");
+        assert_eq!(host_exe(None, &state, Some(exe)), PathBuf::from("C:\\app\\Aversum Dock.exe"));
         assert_eq!(host_exe(Some(Path::new("X.exe")), &state, Some(exe)), PathBuf::from("X.exe"));
-        assert_eq!(host_exe(None, &ShellStateFile::empty(), None), PathBuf::from(HOST_FILE));
+        assert_eq!(host_exe(None, &ShellStateFile::empty(), None), PathBuf::from(DOCK_FILE));
+
+        // Legacy fallback when only suitefiles.exe sits next to the guard.
+        let dir = std::env::temp_dir().join(format!("rf-shellguard-host-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = dir.join("suitefiles-shellguard.exe");
+        let legacy = dir.join(HOST_FILE);
+        std::fs::write(&legacy, b"").unwrap();
+        assert_eq!(host_exe(None, &ShellStateFile::empty(), Some(&guard)), legacy);
+        // Once Aversum Dock.exe is also present, it takes precedence over legacy suitefiles.exe.
+        let dock = dir.join(DOCK_FILE);
+        std::fs::write(&dock, b"").unwrap();
+        assert_eq!(host_exe(None, &ShellStateFile::empty(), Some(&guard)), dock);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

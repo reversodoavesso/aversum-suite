@@ -946,7 +946,7 @@ fn host_thread(cfg: &TrayHostConfig, shared: Arc<Shared>, hs: &Handshake, ready:
     // the procedure needs the core and the lifecycle BEFORE the window exists (messages arrive during creation)
     CORE.with(|c| *c.borrow_mut() = Some(core.clone()));
     let mut life = Lifecycle::new(Win32Window::new(cfg.visible), Win32Broadcast { taskbar_created: tc }, cfg.broadcast_on_start);
-    let shell_mode = std::env::var_os(crate::shellhost::ready::VAR).is_some();
+    let shell_mode = cfg.standalone || std::env::var_os(crate::shellhost::ready::VAR).is_some();
     let mut explorer = if shell_mode { core.explorer_tray() } else { ready_explorer_tray(&core) };
     let mut ready_sent = false;
     if should_wait_for_explorer(shell_mode, explorer) {

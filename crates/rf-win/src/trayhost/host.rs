@@ -32,11 +32,13 @@ pub struct TrayHostConfig {
     /// Make the window visible (click-through, almost fully transparent) instead of hidden. A hidden window is what the research
     /// note's other implementations use by default; this is for the day a program turns out to look at the window's visibility.
     pub visible: bool,
+    /// Run standalone without waiting for Explorer's `Shell_TrayWnd` (used by `dock --shell`).
+    pub standalone: bool,
 }
 
 impl Default for TrayHostConfig {
     fn default() -> Self {
-        TrayHostConfig { log_only: false, rect_packing: None, broadcast_on_start: true, visible: false }
+        TrayHostConfig { log_only: false, rect_packing: None, broadcast_on_start: true, visible: false, standalone: false }
     }
 }
 

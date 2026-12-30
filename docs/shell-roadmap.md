@@ -54,7 +54,7 @@ These decisions shape every later phase, so they come first.
 | # | Part | State | Size | Work |
 |---|---|---|---|---|
 | 0.1 | One dock, not two | New | M | There are two: `crates/apps/src/bin/dock` (the suite's) and `crates/rf-app/src/dock` (inherited, complete, off). **Recommended:** keep the suite's and move features over one at a time. No new features in the inherited one |
-| 0.2 | The suite's dock as shell host | New | L | The guard starts the file manager with `--shell`, which runs the inherited dock. It has to start ours, with the same ready signal and the way back to Explorer |
+| 0.2 | The suite's dock as shell host | Done | L | `rf-shellguard` defaults to `%APPDATA%\Aversum` and launches `Aversum Dock.exe --shell`, which wires `shellhost` (`workarea`, `shellhook`, `minimized`, `appcmd`), signals `ready`, and keeps the fallback to Explorer |
 | 0.3 | Panels that share a frame | Done | S | `toggle_panel` shows one panel at a time; `hint::quiet` makes a window that is only looked at, for names, the volume and what plays |
 | 0.4 | One list of shortcuts | Base | M | Owned by the dock, with conflicts shown, on top of `winkey` |
 | 0.5 | A test machine | New | S | A virtual machine with a snapshot. The shell is never switched on the development PC by a test |
@@ -94,7 +94,7 @@ Done when: a week of use without opening Windows' taskbar, Start, quick settings
 | # | Part | Stands in for | State | Base | Size |
 |---|---|---|---|---|---|
 | 2.1 | Tiling | Snap layouts, in part | Done | `tiler.rs`, `apps/src/tiling.rs` | |
-| 2.2 | Windows key opens the launcher; Win with S, Q, A, N, I, E and 1 to 9 | Start, shell shortcuts | Done | `keys.rs` on `winkey`. Win with D, R, X, V and Space stays with Explorer until we have what they open | |
+| 2.2 | Windows key opens the launcher; Win with S, Q, A, N, I, E, P, X, R, Shift+S, PrintScreen and 1 to 9 | Start, shell shortcuts | Done | `keys.rs` on `winkey` (independent `Win+P`, `Win+X`, `Win+R`, `Win+Shift+S`, `PrintScreen`, plus `Win+D` and `Win+Space` in `--shell` mode) | |
 | 2.3 | Window switcher | Alt+Tab | Done | `switcher.rs` in the dock, on `rf_win::switcher` | |
 | 2.4 | Snapping by drag and by Win+arrows, for the usual window mode | Snap Assist | Done | `snapper.rs`, `apps/src/snap.rs`. It does not yet offer the other windows for the free half | |
 | 2.5 | Overview of all windows | Win+Tab | Done | `switcher.rs`, opened to stay | |
@@ -102,8 +102,8 @@ Done when: a week of use without opening Windows' taskbar, Start, quick settings
 | 2.7 | Screenshot with marking up | Snipping Tool | Port | `snip`; marking up from hypersnip | M |
 | 2.8 | Screen recording with sound | Snipping Tool, Game Bar | New | See "Code from other projects" | M |
 | 2.9 | Emoji and symbols | Win+. | Port | `rf-app/src/emoji_panel` | S |
-| 2.10 | Displays: duplicate, extend, one only | Win+P | New | `SetDisplayConfig` | S |
-| 2.11 | Command menu | Win+X | Port | Opens our tools first | S |
+| 2.10 | Displays: duplicate, extend, one only | Win+P | Done | `dock/displays.rs` on `SetDisplayConfig` and `winkey` `Combo::Displays` | |
+| 2.11 | Command menu | Win+X | Done | `dock/commands.rs` on `winkey` `Combo::SystemMenu`; opens our tools, `admin` pages and `settings` shortcuts | |
 
 Virtual desktops need a choice. **Recommended:** groups of windows of our own, hidden and shown by the dock, because they do not
 break with a Windows update. Windows' own desktops stay reachable while Explorer runs.
@@ -180,17 +180,17 @@ Opt-in, and only after phases 1 and 2 have been used daily for weeks. The facts 
 
 | # | Part | State | Base | Size |
 |---|---|---|---|---|
-| 5.1 | Desktop: wallpaper, icons, menu, drag and drop | Port | `rf-app/src/shell/desktop`, `rf-win/src/desktop` | L |
-| 5.2 | Tray without Explorer's window behind it | Base | `trayhost` | M |
-| 5.3 | Startup programs at sign-in | Base | `rf-win/src/startup`, `rf-app/src/shell/startup.rs` | S |
-| 5.4 | Work area, minimized windows, media keys | Base | `shellhost`. Move from the inherited host to ours | M |
+| 5.1 | Desktop: wallpaper, icons, menu, drag and drop | Done | `dock/desktop.rs` on `rf-win/src/desktop` (`HWND_BOTTOM`, wallpaper, icon grid, sorting, context menu, `--desktop-preview`) | |
+| 5.2 | Tray without Explorer's window behind it | Done | `dock/tray.rs` standalone `trayhost` (`standalone: true` in `--shell` mode, safe Explorer fallback in Beside mode) | |
+| 5.3 | Startup programs at sign-in | Done | `dock/startup.rs` on `rf-win/src/startup` (once per logon, skips `Aversum Dock` and `suitefiles-shellguard`) | |
+| 5.4 | Work area, minimized windows, media keys | Done | `dock/shell.rs` on `rf-win/src/shellhost` (`workarea`, `minimized`, `shellhook`, `appcmd`, `ready`) | |
 | 5.5 | File operations without the shell's engine | Base | `fastrecycle.rs`, `recycle.rs`, `fastcopy.rs`. What is left is below | S |
 | 5.6 | Starting packaged apps | Base | `activate.rs`. Never run for real | S |
 | 5.7 | Notifications when nothing of Windows shows them | Base | 1.6. Whether the listener still answers has to be tried | M |
 | 5.8 | AutoPlay, "show in folder", `explorer.exe` called by other programs | Base | `autoplay`, `shell_window` | M |
 | 5.9 | Windows' settings pages and flyouts that need Explorer | New | Try each link of ours and replace those that fail | M |
 | 5.10 | Lock, sleep, sign out, shut down | Done | `quick.rs`. The lock screen is `lock.rs`; Windows keeps the sign-in | |
-| 5.11 | The switch itself: `setup shell on`, `setup shell off`, "try for 15 minutes" | Base | `shell_switch.rs`, `rf-shellguard` | M |
+| 5.11 | The switch itself: `setup shell on`, `setup shell off`, opt-in toggle and safe uninstall | Done | `rf-win/src/shell_switch.rs`, `setup shell on/off`, opt-in toggle in Agorel Central and `settings/dock.rs` (Windows 11 22H2+ `ShellAppRuntime.exe`), mandatory `undo_shell` in `off` and `uninstall` | |
 
 5.5 in detail. With no shell window these are plain file calls of our own: recycling on a fixed NTFS drive, undoing a delete,
 restoring and deleting from the bin's page, copying into the same folder. A name that is taken becomes "name (2)". They are tested on

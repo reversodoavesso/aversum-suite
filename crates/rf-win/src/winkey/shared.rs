@@ -121,6 +121,14 @@ pub struct Shared {
     settings_on: AtomicBool,
     /// Win+Shift+S is ours beside Explorer too: it opens `capture.exe`.
     snip_on: AtomicBool,
+    /// PrintScreen is ours beside Explorer too: it opens `capture.exe`.
+    print_screen_on: AtomicBool,
+    /// Win+P is ours beside Explorer too: it opens the dock's display projection panel.
+    displays_on: AtomicBool,
+    /// Win+X is ours beside Explorer too: it opens the dock's system tools menu.
+    system_menu_on: AtomicBool,
+    /// Win+R is ours beside Explorer too: it opens the dock's launcher/run panel.
+    run_on: AtomicBool,
     /// The volume keys are ours: they show our own level, not Windows'.
     volume_on: AtomicBool,
     /// Win+A (bit 0) and Win+N (bit 1) are ours: they open the dock's control centre and notifications instead of Windows' Quick
@@ -179,6 +187,10 @@ impl Shared {
             overview_on: AtomicBool::new(false),
             settings_on: AtomicBool::new(false),
             snip_on: AtomicBool::new(false),
+            print_screen_on: AtomicBool::new(false),
+            displays_on: AtomicBool::new(false),
+            system_menu_on: AtomicBool::new(false),
+            run_on: AtomicBool::new(false),
             volume_on: AtomicBool::new(false),
             panels_on: AtomicU8::new(0),
             task_manager_on: AtomicBool::new(false),
@@ -349,6 +361,42 @@ impl Shared {
     /// Whether Win+Shift+S is to be taken beside Explorer.
     pub fn set_snip(&self, on: bool) {
         self.snip_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn print_screen_on(&self) -> bool {
+        self.print_screen_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether PrintScreen is to be taken to open capture.
+    pub fn set_print_screen(&self, on: bool) {
+        self.print_screen_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn displays_on(&self) -> bool {
+        self.displays_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether Win+P is to be taken beside Explorer.
+    pub fn set_displays(&self, on: bool) {
+        self.displays_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn system_menu_on(&self) -> bool {
+        self.system_menu_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether Win+X is to be taken beside Explorer.
+    pub fn set_system_menu(&self, on: bool) {
+        self.system_menu_on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn run_on(&self) -> bool {
+        self.run_on.load(Ordering::Relaxed)
+    }
+
+    /// Whether Win+R is to be taken beside Explorer.
+    pub fn set_run(&self, on: bool) {
+        self.run_on.store(on, Ordering::Relaxed);
     }
 
     pub fn volume_on(&self) -> bool {

@@ -50,11 +50,14 @@ pub const GROUPS: [Group; 6] = [
         item("lock", IconName::Lock, m!("Tela de bloqueio"), m!("Relógio, data e bateria quando o computador fica parado")).takes(m!("Entra no lugar da proteção de tela. A senha continua sendo a do Windows")),
     ] },
     Group { name: m!("Sistema"), items: &[
-        item("settings", IconName::SlidersHorizontal, m!("Ajustes"), m!("Tela, som, rede, aparência e aplicativos")).essential(),
-        item("tasks", IconName::Activity, m!("Tarefas"), m!("O que está aberto e quanto usa do computador")).essential(),
+        item("settings", IconName::SlidersHorizontal, m!("Ajustes"), m!("Tela, som, rede, aparência e aplicativos"))
+            .takes(m!("Atende Win+I no lugar das Configurações do Windows")).essential(),
+        item("tasks", IconName::Activity, m!("Tarefas"), m!("O que está aberto e quanto usa do computador"))
+            .takes(m!("Atende Ctrl+Shift+Esc no lugar do Gerenciador de Tarefas")).essential(),
         item("admin", IconName::Wrench, m!("Administração"), m!("Dispositivos, discos, eventos, registro e tarefas agendadas")),
         item("agent", IconName::Sparkles, m!("Acesso para agentes"), m!("Deixa um agente de IA usar os aplicativos que você permitir nos Ajustes")),
-        item("terminal", IconName::Terminal, "Terminal", m!("PowerShell, Prompt e Linux em abas")).essential(),
+        item("terminal", IconName::Terminal, "Terminal", m!("PowerShell, Prompt e Linux em abas"))
+            .takes(m!("Aparece no Win+X e no menu de contexto de pastas")).essential(),
     ] },
     Group { name: m!("Documentos"), items: &[
         item("editor", IconName::FileText, m!("Editor de texto"), m!("Textos simples e código")).takes(m!("Aparece como opção para textos")).essential(),
@@ -67,9 +70,11 @@ pub const GROUPS: [Group; 6] = [
     Group { name: m!("Imagem e som"), items: &[
         item("viewer", IconName::Image, m!("Imagens"), m!("Vê e edita fotos")).takes(m!("Aparece como opção para imagens")).essential(),
         item("player", IconName::Play, m!("Vídeo e música"), m!("Toca filmes e músicas, com legendas")).takes(m!("Aparece como opção para vídeos e músicas")).essential(),
-        item("draw", IconName::Paintbrush, m!("Desenho"), m!("Lápis, formas e texto sobre um papel ou uma imagem")),
+        item("draw", IconName::Paintbrush, m!("Desenho"), m!("Lápis, formas e texto sobre um papel ou uma imagem"))
+            .takes(m!("Atende a opção Editar em imagens, no lugar do Paint")),
         item("camera", IconName::Camera, m!("Câmera"), m!("Fotos e vídeos da webcam")),
-        item("capture", IconName::Scissors, m!("Captura"), m!("Captura a tela, grava vídeos, lê texto e coleta cores")),
+        item("capture", IconName::Scissors, m!("Captura"), m!("Captura a tela, grava vídeos, lê texto e coleta cores"))
+            .takes(m!("Atende Win+Shift+S e PrintScreen no lugar da Ferramenta de Captura")),
         item("recorder", IconName::Mic, m!("Gravador de som"), m!("Grava o microfone ou o que está tocando")),
         item("clock", IconName::Clock, m!("Relógio"), m!("Alarmes, cronômetro e foco")),
     ] },

@@ -61,6 +61,8 @@ pub enum Combo {
     /// Win+Tab: Explorer's Task View, which nothing answers with no Explorer (issue 2731): our window switcher, opened to stay. Taken
     /// only while no Explorer is the shell.
     TaskView,
+    /// Win+P: monitor projection panel.
+    Displays,
 }
 
 pub const VK_E: u32 = 0x45;
@@ -68,8 +70,10 @@ pub const VK_D: u32 = 0x44;
 pub const VK_R: u32 = 0x52;
 pub const VK_I: u32 = 0x49;
 pub const VK_X: u32 = 0x58;
+pub const VK_P: u32 = 0x50;
 pub const VK_S: u32 = 0x53;
 pub const VK_V: u32 = 0x56;
+pub const VK_SNAPSHOT: u32 = 0x2C;
 pub const VK_OEM_PERIOD: u32 = 0xBE;
 pub const VK_SPACE: u32 = 0x20;
 pub const VK_Q: u32 = 0x51;
@@ -98,6 +102,7 @@ const fn combo_of(vk: u32, input_panels: bool) -> Option<Combo> {
         VK_R => Some(Combo::Run),
         VK_I => Some(Combo::Settings),
         VK_X => Some(Combo::SystemMenu),
+        VK_P => Some(Combo::Displays),
         VK_OEM_PERIOD if input_panels => Some(Combo::InputPanel(View::Emoji)),
         VK_V if input_panels => Some(Combo::InputPanel(View::Clipboard)),
         VK_SPACE if input_panels => Some(Combo::NextLayout),
@@ -665,6 +670,17 @@ mod tests {
         // Win+Shift+R stays Windows' business
         let mut m = WinMachine::new();
         let r = feed_snip(&mut m, &[(VK_LWIN, true), (VK_LSHIFT, true), (VK_R, true)]);
+        assert_eq!(r[2], WinOutcome::Nothing);
+    }
+
+    #[test]
+    fn win_and_p_is_the_displays_chord_and_the_release_is_no_tap() {
+        let mut m = WinMachine::new();
+        let r = run(&mut m, &[(VK_LWIN, true), (VK_P, true), (VK_P, true), (VK_P, false), (VK_LWIN, false)]);
+        assert_eq!(r, vec![WinOutcome::Nothing, WinOutcome::Combo(Combo::Displays), WinOutcome::Nothing, WinOutcome::Nothing, WinOutcome::Nothing]);
+        // Win+Shift+P stays Windows' business
+        let mut m = WinMachine::new();
+        let r = feed_snip(&mut m, &[(VK_LWIN, true), (VK_LSHIFT, true), (VK_P, true)]);
         assert_eq!(r[2], WinOutcome::Nothing);
     }
 

@@ -15,6 +15,11 @@ pub struct Chosen {
     telling: bool,
     /// The dock is not installed.
     missing: bool,
+    /// Native shell mode eligibility (`ShellAppRuntime.exe` present on Windows 11 22H2+).
+    shell_supported: bool,
+    shell_on: bool,
+    shell_ready: bool,
+    shell_busy: bool,
 }
 
 /// One thing the dock does with windows and keys. Alone, so that what the dock itself keeps in the same file stays.
@@ -97,17 +102,85 @@ fn picture(dock: &Dock, p: &Palette) -> AnyElement {
     div().relative().size_full().overflow_hidden().rounded(radius::MEDIUM).bg(p.pane).children(glass).children(marks).into_any_element()
 }
 
+fn shell_paths() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let dock = apps::roster::file_of("dock")?;
+    let guard = rf_win::shell_switch::guard_next_to(&dock)?;
+    Some((dock, guard))
+}
+
 impl Settings {
     pub(super) fn enter_dock(&mut self, cx: &mut Context<Self>) {
-        job(cx, || (Dock::load(), apps::Settings::load(), apps::roster::file_of("dock").is_none()), |this, (dock, does, missing), _| {
-            if !this.dock.writing {
-                this.dock.dock = dock;
-            }
-            if !this.dock.telling {
-                this.dock.does = does;
-            }
-            this.dock.missing = missing;
-        });
+        job(
+            cx,
+            || {
+                let dock = Dock::load();
+                let does = apps::Settings::load();
+                let missing = apps::roster::file_of("dock").is_none();
+                let supported = rf_win::shell_switch::has_shell_app_runtime();
+                let paths = shell_paths();
+                let ready = paths.is_some();
+                let on = supported && paths.as_ref().is_some_and(|(_, guard)| rf_win::shell_switch::is_on(guard));
+                (dock, does, missing, supported, ready, on)
+            },
+            |this, (dock, does, missing, supported, ready, on), _| {
+                if !this.dock.writing {
+                    this.dock.dock = dock;
+                }
+                if !this.dock.telling {
+                    this.dock.does = does;
+                }
+                this.dock.missing = missing;
+                this.dock.shell_supported = supported;
+                this.dock.shell_ready = ready;
+                this.dock.shell_on = on;
+            },
+        );
+    }
+
+    pub(super) fn set_dock_shell(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !self.dock.shell_supported || self.dock.shell_busy {
+            return;
+        }
+        // Never alter the PC's real Winlogon\Shell during isolated test runs.
+        if std::env::var_os("SUITE_DATA_DIR").is_some() {
+            self.dock.shell_on = on;
+            cx.notify();
+            return;
+        }
+        self.dock.shell_busy = true;
+        cx.notify();
+        job(
+            cx,
+            move || -> Result<bool, String> {
+                if !on {
+                    rf_win::shell_switch::set(std::path::Path::new(""), false).map_err(|e| e.to_string())?;
+                    return Ok(false);
+                }
+                let Some((dock, guard)) = shell_paths() else {
+                    return Err("Aversum Dock or suitefiles-shellguard.exe not found".into());
+                };
+                rf_win::shell_switch::write_host_exe(&apps::data_dir(), &dock).map_err(|e| e.to_string())?;
+                rf_win::shell_switch::set(&guard, true).map_err(|e| e.to_string())?;
+                Ok(true)
+            },
+            |this, res, cx| {
+                this.dock.shell_busy = false;
+                match res {
+                    Ok(now) => {
+                        this.dock.shell_on = now;
+                        let msg = if now {
+                            t!("Modo Shell ativado para o próximo logon. Segure Shift ao entrar para voltar ao Explorer.")
+                        } else {
+                            t!("Explorer restaurado para o próximo logon.")
+                        };
+                        cx.emit(Note::Done(msg.into()));
+                    }
+                    Err(e) => {
+                        cx.emit(Note::Refused(Refusal::Failed(e)));
+                    }
+                }
+            },
+        );
     }
 
     pub(super) fn tell_dock(&mut self, does: Does, cx: &mut Context<Self>) {
@@ -196,6 +269,18 @@ impl Settings {
             SettingRow::new(t!("Encaixar janelas"), snap).about(if does.tiling { t!("Só com as janelas livres") } else { t!("Nas bordas da tela, ou com Win e as setas") }).into_any_element(),
             SettingRow::new(t!("Espaço entre as janelas"), level(between, format!("{} px", does.gap))).about(t!("No mosaico e nas janelas encaixadas")).into_any_element(),
         ];
+        let shell_group = self.dock.shell_supported.then(|| {
+            let label = t!("Abrir direto no Dock ao iniciar o Windows (sem barra do Explorer)");
+            let toggle = Switch::new("dock-native-shell", label, self.dock.shell_on)
+                .bare()
+                .disabled(!self.dock.shell_ready || self.dock.shell_busy)
+                .on_change(pick(cx, Act::DockShell));
+            let row = SettingRow::new(label, toggle)
+                .about(t!("Entra em vigor no próximo logon. Segure Shift ao entrar ou use Ctrl+Alt+Shift+E para devolver o Explorer."))
+                .icon(IconName::PanelBottom)
+                .into_any_element();
+            setting_group(t!("Shell nativo"), [row], cx).into_any_element()
+        });
         let missing = self.dock.missing.then(|| Banner::new("dock-missing", t!("O dock não está instalado. O que você escolher aqui vale depois que ele for."), Tone::Neutral).into_any_element());
         missing.into_iter().chain([
             setting_group(t!("Modelos"), [models.into_any_element()], cx).into_any_element(),
@@ -218,7 +303,7 @@ impl Settings {
                 turn("dock-percent", t!("Porcentagem da bateria"), d.percent, flat, |d, on| d.percent = on).when(!flat, |r| r.about(lying)).into_any_element(),
             ], cx).into_any_element(),
             setting_group(t!("Janelas e teclas"), windows, cx).into_any_element(),
-        ]).collect()
+        ]).chain(shell_group).collect()
     }
 }
 

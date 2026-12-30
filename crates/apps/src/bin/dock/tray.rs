@@ -130,7 +130,11 @@ pub fn set(on: bool, cx: &mut App) {
         return follow(Host::Made(made()), cx);
     }
     cx.spawn(async move |cx| {
-        let cfg = TrayHostConfig { rect_packing: Some(RectPacking::OriginSize), ..Default::default() };
+        let cfg = TrayHostConfig {
+            rect_packing: Some(RectPacking::OriginSize),
+            standalone: crate::shell::is_shell(),
+            ..Default::default()
+        };
         let started = cx.background_spawn(async move { TrayHost::start(cfg) }).await;
         cx.update(|cx| match started {
             Ok(host) if cx.global::<Wanted>().0 && !cx.has_global::<Tray>() => follow(Host::Windows(host), cx),

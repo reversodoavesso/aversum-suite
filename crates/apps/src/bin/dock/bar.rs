@@ -67,6 +67,9 @@ enum Event {
     Style,
     /// They wrote what the dock does with windows and keys.
     Settings,
+    /// Turn Windows' taskbar hiding on or off live.
+    Taskbar(bool),
+    Noop,
     Quit,
 }
 
@@ -174,7 +177,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     cx.set_global(TheBar(weak.clone()));
     let wanted = wanted(&bar.read(cx).settings);
     crate::keys::set(wanted, cx);
-    let tray = bar.read(cx).settings.tray;
+    let tray = bar.read(cx).settings.tray || crate::shell::is_shell();
     tray::set(tray, cx);
     notices::start(cx);
     if !crate::apart() {
@@ -281,6 +284,8 @@ async fn listen(bar: WeakEntity<Bar>, mut rx: mpsc::UnboundedReceiver<Event>, cx
                     })
                     .detach();
                 }),
+                Event::Taskbar(on) => crate::set_taskbar_hiding(on, cx),
+                Event::Noop => {}
                 Event::Quit => cx.quit(),
             }
             true
@@ -439,6 +444,9 @@ impl Bar {
         rf_win::single_instance::serve_app(apps::dock::app_name(), move |message| {
             let _ = tx.unbounded_send(match message.as_str() {
                 "quit" => Event::Quit,
+                "shell" => Event::Noop,
+                "taskbar-on" => Event::Taskbar(true),
+                "taskbar-off" => Event::Taskbar(false),
                 apps::dock::CHANGED => Event::Style,
                 apps::dock::SETTINGS => Event::Settings,
                 "windows" => Event::Windows,
@@ -600,7 +608,7 @@ impl Bar {
         }
         crate::keys::set(wanted(&self.settings), cx);
         // Later: it draws this bar again.
-        let on = self.settings.tray;
+        let on = self.settings.tray || crate::shell::is_shell();
         cx.defer(move |cx| tray::set(on, cx));
         cx.notify();
     }
@@ -844,7 +852,8 @@ impl Bar {
 }
 
 pub fn wanted(s: &apps::Settings) -> crate::keys::Wanted {
-    crate::keys::Wanted { keys: s.keys, switcher: s.switcher, snap: s.snap }
+    let shell = crate::shell::is_shell();
+    crate::keys::Wanted { keys: s.keys || shell, switcher: s.switcher || shell, snap: s.snap, shell }
 }
 
 

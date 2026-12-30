@@ -1,16 +1,17 @@
 //! The window: one page for each choice, one to check them all, and the work.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use gpui::{AnyElement, ElementId, FontWeight};
 use kit::{Banner, Checkbox, Icon, Palette, Progress as Bar, ScrollArea, Spinner, Steps, empty_state, setting_group, tokens::{icon, typography}};
-use rf_win::control::programs::Packaged;
+use rf_win::control::{defaults::Status as DefaultStatus, programs::Packaged};
 use suite::prelude::*;
 
 use super::{
     catalog::{self, GROUPS, Item, NATIVES, Native, Risk},
     central::{Central, UPDATES},
     place,
+    registry,
     work::{self, Plan, Removed, Report, Source, Told},
 };
 
@@ -29,6 +30,8 @@ acts! {
     Leaving(bool),
     Uninstall,
     Defaults,
+    AppDefaults { id: String },
+    ShellMode(bool),
     Open,
     Close,
     /// Gives up what has not changed anything yet.
@@ -82,6 +85,12 @@ pub struct Setup {
     returning: Option<String>,
     /// The window began with the programs, and goes back to them.
     opened_central: bool,
+    /// Real Windows `UserChoice` status for file/protocol-associated apps.
+    pub defaults: BTreeMap<&'static str, DefaultStatus>,
+    /// Native shell mode eligibility (`ShellAppRuntime.exe` present on Windows 11 22H2+) and current state.
+    pub shell_supported: bool,
+    pub shell_on: bool,
+    pub shell_guard_present: bool,
 }
 
 impl EventEmitter<Note> for Setup {}
@@ -120,6 +129,61 @@ impl Setup {
                 }
             };
         });
+    }
+
+    pub fn look_defaults(&mut self, cx: &mut Context<Self>) {
+        job(cx, registry::all_default_statuses, |this, statuses, _| {
+            this.defaults = statuses;
+        });
+    }
+
+    pub fn look_shell(&mut self, cx: &mut Context<Self>) {
+        job(
+            cx,
+            || {
+                let root = place::root();
+                let supported = registry::shell_supported();
+                let guard = registry::shell_guard(&root).is_some() && catalog::installed(&root, "dock").is_some();
+                let on = supported && registry::shell_is_on(&root);
+                (supported, guard, on)
+            },
+            |this, (supported, guard, on), _| {
+                this.shell_supported = supported;
+                this.shell_guard_present = guard;
+                this.shell_on = on;
+            },
+        );
+    }
+
+    pub fn shell_mode_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.shell_supported {
+            return None;
+        }
+        let label = t!("Abrir direto no Dock ao iniciar o Windows (sem barra do Explorer)");
+        let switch = Switch::new("native-shell", label, self.shell_on)
+            .bare()
+            .disabled(!self.shell_guard_present)
+            .on_change(pick(cx, Act::ShellMode));
+        Some(
+            SettingRow::new(label, switch)
+                .about(t!("Entra em vigor no próximo logon. Segure Shift ao entrar ou use Ctrl+Alt+Shift+E para devolver o Explorer."))
+                .icon(IconName::PanelBottom)
+                .into_any_element(),
+        )
+    }
+
+    pub fn default_badge(&self, id: &str, cx: &mut Context<Self>) -> (Badge, Option<Button>) {
+        match self.defaults.get(id).copied() {
+            Some(DefaultStatus::Pending | DefaultStatus::Partial) => (
+                Badge::new(t!("Confirmar no Windows"), Tone::Warning),
+                Some(
+                    Button::new(ElementId::Name(format!("confirm-{id}").into()), t!("Definir padrão"))
+                        .compact()
+                        .on_click(press(cx, Act::AppDefaults { id: id.to_string() })),
+                ),
+            ),
+            _ => (Badge::new(t!("Padrão ativo"), Tone::Success), None),
+        }
     }
 
     fn present(&self) -> Vec<&'static Native> {
@@ -164,6 +228,8 @@ impl Setup {
                 this.stage = Stage::Over(report);
             }
             this.look(cx);
+            this.look_defaults(cx);
+            this.look_shell(cx);
         });
     }
 
@@ -221,13 +287,26 @@ impl Setup {
         for group in &GROUPS {
             let rows: Vec<_> = group.items.iter().filter(|i| able.iter().any(|a| a.id == i.id)).map(|i| {
                 let id = i.id.to_string();
-                let control = Switch::new(ElementId::Name(format!("place-{}", i.id).into()), lang::say(i.name), self.plan.replace.contains(i.id)).bare()
-                    .on_change(pick(cx, move |on| Act::Replace { id: id.clone(), on }));
+                let active_now = self.was.replace.contains(i.id) && self.plan.replace.contains(i.id);
+                let (badge, confirm) = if active_now {
+                    let (b, c) = self.default_badge(i.id, cx);
+                    (Some(b), c)
+                } else {
+                    (None, None)
+                };
+                let control = h_flex().gap(space::SM).children(badge).children(confirm)
+                    .child(Switch::new(ElementId::Name(format!("place-{}", i.id).into()), lang::say(i.name), self.plan.replace.contains(i.id)).bare()
+                        .on_change(pick(cx, move |on| Act::Replace { id: id.clone(), on })));
                 SettingRow::new(lang::say(i.name), control).about(lang::say(i.takes.unwrap_or_default())).icon(i.icon).into_any_element()
             }).collect();
             if !rows.is_empty() {
                 out.push(setting_group(lang::say(group.name), rows, cx).into_any_element());
             }
+        }
+        if self.plan.install.contains("dock")
+            && let Some(row) = self.shell_mode_row(cx)
+        {
+            out.push(setting_group(t!("Shell nativo"), [row], cx).into_any_element());
         }
         out.push(muted(t!("O Windows só deixa você mesmo escolher o programa padrão de cada tipo de arquivo. No fim, um botão abre essa página."), cx).into_any_element());
         out
@@ -362,10 +441,31 @@ impl Setup {
         }
         if self.left {
             out.extend(self.removed_group(cx));
-        } else if self.was.replace.iter().any(|id| !["dock", "lock", "calculator", catalog::FILES].contains(id)) {
-            let button = Button::new("defaults", t!("Abrir no Windows")).on_click(press(cx, Act::Defaults));
-            out.push(setting_group(t!("Falta uma escolha sua"), [SettingRow::new(t!("Programas padrão"), button)
-                .about(tf!("Na página do Windows, escolha {} para imagens, textos, vídeos e o que mais quiser.", apps::SUITE)).icon(IconName::AppWindow).into_any_element()], cx).into_any_element());
+        } else {
+            let assoc_items: Vec<_> = catalog::items()
+                .filter(|i| self.was.replace.contains(i.id) && registry::needs_windows_confirmation(i.id))
+                .collect();
+            if !assoc_items.is_empty() {
+                let mut rows: Vec<AnyElement> = assoc_items
+                    .into_iter()
+                    .map(|item| {
+                        let (badge, confirm) = self.default_badge(item.id, cx);
+                        let control = h_flex().gap(space::SM).child(badge).children(confirm);
+                        SettingRow::new(lang::say(item.name), control)
+                            .about(lang::say(item.takes.unwrap_or(item.about)))
+                            .icon(item.icon)
+                            .into_any_element()
+                    })
+                    .collect();
+                let button = Button::new("defaults", t!("Abrir no Windows")).compact().on_click(press(cx, Act::Defaults));
+                rows.push(
+                    SettingRow::new(t!("Programas padrão"), button)
+                        .about(tf!("Na página do Windows, escolha {} para imagens, textos, vídeos e o que mais quiser.", apps::SUITE))
+                        .icon(IconName::AppWindow)
+                        .into_any_element(),
+                );
+                out.push(setting_group(t!("Falta uma escolha sua"), rows, cx).into_any_element());
+            }
         }
         out
     }
@@ -437,7 +537,7 @@ impl Part for Setup {
             Command::read("open", "Opens what was installed"),
         ])
         .moves(&["go", "remove", "understood", "leaving", "close", "stop", "tab", "show", "launch", "add", "place", "ask-away", "away", "update", "check", "tell",
-            "from", "usual", "reopen", "restart-dock", "heard", "wizard"])
+            "from", "usual", "reopen", "restart-dock", "heard", "wizard", "app-defaults", "shell-mode"])
         .closed()
         .built();
 
@@ -454,7 +554,8 @@ impl Part for Setup {
         let mut this = Self {
             central: Central::new(opened_central, source.clone(), window, cx), opened_central, version: apps::updates::installed(&place::root()),
             source, page: 0, plan: was.clone(), was, natives: Feed::Loading, removed: Vec::new(), understood: false, leaving: false, left: false,
-            stage: Stage::Choosing, returning: None,
+            stage: Stage::Choosing, returning: None, defaults: BTreeMap::new(),
+            shell_supported: false, shell_on: false, shell_guard_present: false,
         };
         // On a computer without it, everything is chosen and nothing of Windows is.
         if this.was.install.is_empty() {
@@ -462,9 +563,18 @@ impl Part for Setup {
             this.plan.replace = this.offered().filter(|i| i.takes.is_some()).map(|i| i.id).collect();
         }
         this.look(cx);
+        this.look_defaults(cx);
+        this.look_shell(cx);
         if opened_central {
             this.look_for_versions(cx);
         }
+        // Re-check UserChoice when the user returns from Windows Settings.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.look_defaults(cx);
+            }
+        })
+        .detach();
         this
     }
 
@@ -575,6 +685,35 @@ impl Part for Setup {
                 self.begin_work(cx, work::uninstall);
             }
             Act::Defaults => launch(cx, || rf_win::shell::open(std::path::Path::new("ms-settings:defaultapps"))),
+            Act::AppDefaults { id } => {
+                let url = registry::default_app_url(&id);
+                launch(cx, move || rf_win::shell::open(std::path::Path::new(&url)));
+            }
+            Act::ShellMode(on) => {
+                if !self.shell_supported {
+                    return Err(Refusal::Failed(t!("Este modo exige Windows 11 22H2 ou mais recente.").into()));
+                }
+                let root = place::root();
+                job(
+                    cx,
+                    move || registry::set_shell(&root, on).map(|()| on).map_err(|e| format!("{e:#}")),
+                    |this, res, cx| match res {
+                        Ok(now) => {
+                            this.shell_on = now;
+                            let msg = if now {
+                                t!("Modo Shell ativado para o próximo logon. Segure Shift ao entrar para voltar ao Explorer.")
+                            } else {
+                                t!("Explorer restaurado para o próximo logon.")
+                            };
+                            cx.emit(Note::Done(msg.into()));
+                        }
+                        Err(e) => {
+                            this.look_shell(cx);
+                            cx.emit(Note::Refused(Refusal::Failed(e)));
+                        }
+                    },
+                );
+            }
             Act::Open => {
                 let root = place::root();
                 if let Some(dock) = catalog::installed(&root, "dock").filter(|_| self.was.install.contains("dock")) {

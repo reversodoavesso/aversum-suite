@@ -16,10 +16,20 @@ pub struct Wanted {
     pub keys: bool,
     pub switcher: bool,
     pub snap: bool,
+    pub shell: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Presence {
+    files: bool,
+    capture: bool,
+    settings: bool,
+    tasks: bool,
 }
 
 struct Keys {
     wanted: Wanted,
+    presence: Presence,
     shared: Option<Arc<Shared>>,
     /// Ends the layer when it goes.
     _beat: Task<()>,
@@ -39,15 +49,52 @@ fn capture() -> Option<PathBuf> {
     apps::beside("capture.exe", "Capture.exe")
 }
 
-fn tell(shared: &Shared, w: Wanted) {
+/// Our task manager, when it is installed beside the dock.
+fn tasks() -> Option<PathBuf> {
+    apps::beside("tasks.exe", "Tasks.exe")
+}
+
+fn replace_flag(id: &str) -> Option<bool> {
+    let key = format!(r"Software\{}\Replace", apps::SUITE);
+    let value = windows_registry::CURRENT_USER.open(key).ok()?.get_string(id).ok()?;
+    match value.as_str() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn replace_allows(id: &str) -> bool {
+    replace_flag(id).unwrap_or(true)
+}
+
+impl Presence {
+    fn read() -> Self {
+        let files_on = files().is_some()
+            && replace_flag("suitefiles").unwrap_or_else(|| rf_win::default_fm::is_enabled(r"Software\Classes"));
+        Self {
+            files: files_on,
+            capture: capture().is_some() && replace_allows("capture"),
+            settings: crate::our_settings().is_some() && replace_allows("settings"),
+            tasks: tasks().is_some() && replace_allows("tasks"),
+        }
+    }
+}
+
+fn tell(shared: &Shared, w: Wanted, p: Presence) {
+    shared.set_combos(w.keys && w.shell);
     shared.set_digits(w.keys);
     shared.set_search(w.keys);
     shared.set_panels(w.keys, w.keys);
-    shared.set_win_e(w.keys && files().is_some());
+    shared.set_win_e(w.keys && p.files);
     shared.set_windows(w.keys && w.snap, w.keys && w.switcher);
-    shared.set_settings(w.keys);
-    shared.set_snip(w.keys && capture().is_some());
-    shared.set_task_manager(w.keys);
+    shared.set_settings(w.keys && p.settings);
+    shared.set_snip(w.keys && p.capture);
+    shared.set_print_screen(w.keys && p.capture);
+    shared.set_task_manager(w.keys && p.tasks);
+    shared.set_displays(w.keys);
+    shared.set_system_menu(w.keys);
+    shared.set_run(w.keys);
     shared.set_volume(w.keys);
     shared.set_history(w.keys);
     shared.set_emoji(w.keys);
@@ -65,11 +112,22 @@ pub fn set(wanted: Wanted, cx: &mut App) {
         }
         return;
     }
-    if let Some(keys) = cx.try_global::<Keys>() {
-        if let Some(shared) = &keys.shared {
-            tell(shared, wanted);
-        }
+    let read_presence = cx.background_executor().spawn(async { Presence::read() });
+    if cx.has_global::<Keys>() {
         cx.global_mut::<Keys>().wanted = wanted;
+        cx.spawn(async move |cx| {
+            let presence = read_presence.await;
+            let _ = cx.update(|cx| {
+                if cx.has_global::<Keys>() {
+                    let keys = cx.global_mut::<Keys>();
+                    keys.presence = presence;
+                    if let Some(shared) = &keys.shared {
+                        tell(shared, keys.wanted, keys.presence);
+                    }
+                }
+            });
+        })
+        .detach();
         return;
     }
     let (tx, mut rx) = mpsc::unbounded();
@@ -105,7 +163,7 @@ pub fn set(wanted: Wanted, cx: &mut App) {
                 shared.beat(full);
                 let keys = cx.global_mut::<Keys>();
                 if keys.shared.is_none() {
-                    tell(&shared, keys.wanted);
+                    tell(&shared, keys.wanted, keys.presence);
                     keys.shared = Some(shared);
                 }
             });
@@ -115,7 +173,20 @@ pub fn set(wanted: Wanted, cx: &mut App) {
             }
         }
     });
-    cx.set_global(Keys { wanted, shared: None, _beat, _posts });
+    cx.set_global(Keys { wanted, presence: Presence::default(), shared: None, _beat, _posts });
+    cx.spawn(async move |cx| {
+        let presence = read_presence.await;
+        let _ = cx.update(|cx| {
+            if cx.has_global::<Keys>() {
+                let keys = cx.global_mut::<Keys>();
+                keys.presence = presence;
+                if let Some(shared) = &keys.shared {
+                    tell(shared, keys.wanted, keys.presence);
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 /// The switcher of this opening is gone, however that came about: its keys are the user's again.
@@ -183,7 +254,16 @@ fn answer(posted: Posted, cx: &mut App) {
         Posted::WinCombo(Combo::InputPanel(rf_win::shellhost::input_panel::View::Clipboard)) => crate::clips::toggle_at_center(cx),
         Posted::WinCombo(Combo::InputPanel(rf_win::shellhost::input_panel::View::Emoji)) => crate::emoji::toggle_at_center(cx),
         Posted::WinCombo(Combo::SystemMenu) => crate::commands::toggle_at_center(cx),
+        Posted::WinCombo(Combo::Displays) => crate::displays::toggle_at_center(cx),
         Posted::WinCombo(Combo::Run) => crate::launcher::toggle(cx),
+        Posted::WinCombo(Combo::Desktop) => crate::shell::toggle_show_desktop(),
+        Posted::WinCombo(Combo::NextLayout) => {
+            cx.background_executor()
+                .spawn(async {
+                    let _ = rf_win::shellhost::input_panel::next_keyboard_layout();
+                })
+                .detach();
+        }
         Posted::WinCombo(Combo::Snip) => {
             if let Some(exe) = capture() {
                 cx.background_executor().spawn(async move {

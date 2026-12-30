@@ -40,12 +40,89 @@ const CALENDARS: [&str; 1] = [".ics"];
 const TORRENTS: [&str; 1] = [".torrent"];
 const PAGES: [&str; 2] = [".htm", ".html"];
 const LINKS: [&str; 2] = ["http", "https"];
+const DRAW_IMAGES: [&str; 6] = [".png", ".bmp", ".jpg", ".jpeg", ".gif", ".webp"];
 /// Where Windows looks for browsers.
 const BROWSERS: &str = r"Software\Clients\StartMenuInternet";
+/// Image "Edit" verb (replaces Paint).
+const IMAGE_EDIT: &str = r"Software\Classes\SystemFileAssociations\image\shell\edit\command";
+/// Folder context menu entries for Aversum Terminal.
+const TERMINAL_DIR_BG: &str = r"Software\Classes\Directory\Background\shell\AversumTerminal";
+const TERMINAL_DIR: &str = r"Software\Classes\Directory\shell\AversumTerminal";
 
 /// The key for a calculator that many keyboards have.
 const CALCULATOR_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\AppKey\18";
 
+struct AppReg {
+    suffix: &'static str,
+    name: &'static str,
+    about: &'static str,
+}
+
+fn app_reg(id: &str) -> Option<AppReg> {
+    Some(match id {
+        "viewer" => AppReg { suffix: "Images", name: m!("Imagens"), about: m!("Vê e edita fotos") },
+        "editor" => AppReg { suffix: "Editor", name: m!("Editor de texto"), about: m!("Textos simples e código") },
+        "player" => AppReg { suffix: "Player", name: m!("Vídeo e música"), about: m!("Toca filmes e músicas, com legendas") },
+        "pdf" => AppReg { suffix: "PDF", name: m!("Leitor de PDF"), about: m!("Lê, busca, copia e imprime") },
+        "fonts" => AppReg { suffix: "Fonts", name: m!("Fontes"), about: m!("Vê, instala e remove letras") },
+        "planner" => AppReg { suffix: "Planner", name: m!("Calendário"), about: m!("Compromissos e agendas da internet") },
+        "draw" => AppReg { suffix: "Draw", name: m!("Desenho"), about: m!("Lápis, formas e texto sobre um papel ou uma imagem") },
+        "downloads" => AppReg { suffix: "Downloads", name: m!("Downloads"), about: m!("Busca, baixa e compartilha arquivos e torrents") },
+        _ => return None,
+    })
+}
+
+/// The name under `HKCU\Software\RegisteredApplications` for an app, used by `ms-settings:defaultapps?registeredAppUser=...`.
+pub fn registered_app(id: &str) -> Option<String> {
+    match id {
+        "browser" => Some(browser_name()),
+        catalog::FILES => Some("suitefiles".into()),
+        _ => app_reg(id).map(|r| format!("{}.{}", apps::SUITE, r.suffix)),
+    }
+}
+
+/// Opens Windows Settings directly on this app's default-associations page.
+pub fn default_app_url(id: &str) -> String {
+    match registered_app(id) {
+        Some(name) => format!("ms-settings:defaultapps?registeredAppUser={name}"),
+        None => "ms-settings:defaultapps".into(),
+    }
+}
+
+/// Whether Windows requires user confirmation in Default Apps (`UserChoice`) for this app's associations.
+pub fn needs_windows_confirmation(id: &str) -> bool {
+    matches!(id, "viewer" | "editor" | "player" | "pdf" | "fonts" | "planner" | "browser" | "downloads")
+}
+
+/// Real `UserChoice` status for an app whose defaults Windows guards with a hash.
+pub fn default_status(id: &str) -> Option<rf_win::control::defaults::Status> {
+    if !needs_windows_confirmation(id) {
+        return None;
+    }
+    let mut exts: Vec<&str> = Vec::new();
+    let mut progids: Vec<String> = Vec::new();
+    for (kind, _, extensions) in kinds(id) {
+        progids.push(progid(kind));
+        exts.extend_from_slice(extensions);
+    }
+    let protos: &[&str] = match id {
+        "browser" => &LINKS,
+        "downloads" => &["magnet"],
+        _ => &[],
+    };
+    let expected: Vec<&str> = progids.iter().map(String::as_str).collect();
+    let prefix = if place::sandbox().is_some() { place::key("") } else { String::new() };
+    Some(rf_win::control::defaults::check_under(&prefix, &exts, protos, &expected))
+}
+
+/// Real `UserChoice` status for every file/protocol-associated app. Run off the UI thread.
+pub fn all_default_statuses() -> BTreeMap<&'static str, rf_win::control::defaults::Status> {
+    catalog::items().filter_map(|i| Some((i.id, default_status(i.id)?))).collect()
+}
+
+fn replace_key() -> String {
+    format!(r"Software\{}\Replace", apps::SUITE)
+}
 
 /// The registry as it was: `None` for a value that did not exist.
 #[derive(Default, Serialize, Deserialize)]
@@ -58,6 +135,9 @@ struct Before {
     /// The program of the calculator key. The outer `None` means that it was never changed by us.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "known")]
     calculator: Option<Option<String>>,
+    /// Previous image "Edit" verb command. The outer `None` means it was never changed by us.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "known")]
+    draw_edit: Option<Option<String>>,
 }
 
 /// Tells "there was no value" from "nobody looked", which plain JSON reads as the same.
@@ -127,9 +207,46 @@ fn offer(kind: &str, about: &'static str, exe: &Path, extensions: &[&str]) -> Re
     write(&format!(r"{base}\Application"), "ApplicationName", &format!("{} {about}", apps::SUITE))?;
     for e in extensions {
         write(&format!(r"{CLASSES}\{e}\OpenWithProgids"), &id, "")?;
-        write(&capabilities("FileAssociations"), e, &id)?;
     }
     Ok(())
+}
+
+fn app_root(suffix: &str) -> String {
+    format!(r"Software\{}\Apps\{suffix}", apps::SUITE)
+}
+
+fn app_capabilities(suffix: &str) -> String {
+    format!(r"{}\Capabilities", app_root(suffix))
+}
+
+/// Registers an individual entry in `HKCU\Software\RegisteredApplications` for this app so Windows Settings
+/// can open directly on it (`ms-settings:defaultapps?registeredAppUser=<AppRegName>`).
+fn register_app_capabilities(id: &str, exe: &Path) -> Result<()> {
+    let Some(reg) = app_reg(id) else { return Ok(()) };
+    let reg_name = format!("{}.{}", apps::SUITE, reg.suffix);
+    let caps = app_capabilities(reg.suffix);
+    let exe_str = exe.display();
+    write(&caps, "ApplicationName", &format!("{} {}", apps::SUITE, lang::say(reg.name)))?;
+    write(&caps, "ApplicationDescription", lang::say(reg.about))?;
+    write(&caps, "ApplicationIcon", &format!("\"{exe_str}\",0"))?;
+    for (kind, _, extensions) in kinds(id) {
+        let pid = progid(kind);
+        for e in *extensions {
+            write(&format!(r"{caps}\FileAssociations"), e, &pid)?;
+        }
+    }
+    if id == "downloads" {
+        write(&format!(r"{caps}\URLAssociations"), "magnet", &progid("Torrent"))?;
+    }
+    write(REGISTERED, &reg_name, &caps)
+}
+
+fn unregister_app_capabilities(id: &str) {
+    if let Some(reg) = app_reg(id) {
+        let reg_name = format!("{}.{}", apps::SUITE, reg.suffix);
+        erase(REGISTERED, &reg_name);
+        erase_tree(&app_root(reg.suffix));
+    }
 }
 
 /// The browser, when it is installed. Windows lists one for links only with a place under [`BROWSERS`]. Which one opens them stays
@@ -138,9 +255,6 @@ fn offer_browser(exe: &Path) -> Result<()> {
     offer("Page", m!("Página da web"), exe, &PAGES)?;
     let id = progid("Page");
     write(&format!(r"{CLASSES}\{id}"), "URL Protocol", "")?;
-    for link in LINKS {
-        write(&capabilities("URLAssociations"), link, &id)?;
-    }
     let base = browser_key();
     let exe = exe.display();
     write(&base, "", "Rumo")?;
@@ -165,7 +279,7 @@ fn offer_downloads(exe: &Path) -> Result<()> {
     offer("Torrent", "Torrent", exe, &TORRENTS)?;
     let id = progid("Torrent");
     write(&format!(r"{CLASSES}\{id}"), "URL Protocol", "")?;
-    write(&capabilities("URLAssociations"), "magnet", &id)
+    register_app_capabilities("downloads", exe)
 }
 
 fn browser_name() -> String {
@@ -184,9 +298,6 @@ fn withdraw(kind: &str, extensions: &[&str]) {
     let id = progid(kind);
     for e in extensions {
         erase(&format!(r"{CLASSES}\{e}\OpenWithProgids"), &id);
-    }
-    for e in extensions {
-        erase(&capabilities("FileAssociations"), e);
     }
     erase_tree(&format!(r"{CLASSES}\{id}"));
 }
@@ -229,6 +340,7 @@ fn kinds(id: &str) -> &'static [(&'static str, &'static str, &'static [&'static 
         "pdf" => &[("Paper", "PDF", &PAPERS)],
         "fonts" => &[("Font", m!("Fonte"), &FONTS)],
         "planner" => &[("Calendar", m!("Calendário"), &CALENDARS)],
+        "draw" => &[("Draw", m!("Desenho"), &DRAW_IMAGES)],
         "browser" => &[("Page", m!("Página da web"), &PAGES)],
         "downloads" => &[("Torrent", "Torrent", &TORRENTS)],
         _ => &[],
@@ -242,6 +354,8 @@ pub fn is_on(id: &str) -> bool {
         "dock" => read(RUN, &dock_name()).is_some(),
         "lock" => read(DESKTOP, SAVER[0]).is_some_and(|p| p.to_lowercase().ends_with(&format!("{}.scr", apps::SUITE.to_lowercase()))),
         "calculator" => read(CALCULATOR_KEY, "ShellExecute").is_some_and(|p| p.ends_with(&format!("{} Calculator.exe", apps::SUITE))),
+        "draw" => read(IMAGE_EDIT, "").is_some_and(|p| p.to_lowercase().contains(&format!("{} draw.exe", apps::SUITE.to_lowercase()))),
+        "capture" | "settings" | "tasks" | "terminal" => read(&replace_key(), id).as_deref() == Some("1"),
         _ => kinds(id).first().is_some_and(|k| read(&format!(r"{CLASSES}\{}\shell\open\command", progid(k.0)), "").is_some()),
     }
 }
@@ -257,7 +371,7 @@ fn load() -> Result<Before> {
 
 /// Written before the change it is about, so that a crash between the two still leaves a way back.
 fn keep(before: &Before) -> Result<()> {
-    if before.saver.is_empty() && before.saver_timeout.is_none() && before.calculator.is_none() {
+    if before.saver.is_empty() && before.saver_timeout.is_none() && before.calculator.is_none() && before.draw_edit.is_none() {
         return match std::fs::remove_file(before_file()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -296,7 +410,14 @@ fn initial_timeout(was_active: bool, saved_timeout: Option<&str>, delay_lock: Op
 fn turn_on(id: &str, exe: &Path) -> Result<()> {
     // Noted only while ours is not there: our own values must not be taken for the user's.
     match id {
-        catalog::FILES => rf_win::default_fm::enable(&exe.display().to_string(), &place::key(CLASSES)).context("folders")?,
+        catalog::FILES => {
+            let exe_str = exe.display().to_string();
+            let classes = place::key(CLASSES);
+            rf_win::default_fm::enable(&exe_str, &classes).context("folders")?;
+            if rf_win::default_fm::other_folder_handler(&classes).is_some() {
+                rf_win::default_fm::take_over_folders(&exe_str, &classes).context("take over folders")?;
+            }
+        }
         "dock" => write(RUN, &dock_name(), &format!("\"{}\" --taskbar", exe.display()))?,
         "lock" => {
             let mut before = load()?;
@@ -329,12 +450,35 @@ fn turn_on(id: &str, exe: &Path) -> Result<()> {
             }
             write(CALCULATOR_KEY, "ShellExecute", &exe.display().to_string())?;
         }
+        "draw" => {
+            let mut before = load()?;
+            if !is_on(id) {
+                before.draw_edit = Some(read(IMAGE_EDIT, ""));
+                keep(&before)?;
+            }
+            write(IMAGE_EDIT, "", &format!("\"{}\" \"%1\"", exe.display()))?;
+            for (kind, about, extensions) in kinds(id) {
+                offer(kind, about, exe, extensions)?;
+            }
+            register_app_capabilities(id, exe)?;
+        }
+        "capture" | "settings" | "tasks" => write(&replace_key(), id, "1")?,
+        "terminal" => {
+            write(&replace_key(), id, "1")?;
+            let exe_str = exe.display();
+            for (base, arg) in [(TERMINAL_DIR_BG, "%V"), (TERMINAL_DIR, "%1")] {
+                write(base, "", t!("Abrir no Terminal"))?;
+                write(base, "Icon", &format!("\"{exe_str}\",0"))?;
+                write(&format!(r"{base}\command"), "", &format!("\"{exe_str}\" \"{arg}\""))?;
+            }
+        }
         "browser" => offer_browser(exe)?,
         "downloads" => offer_downloads(exe)?,
         _ => {
             for (kind, about, extensions) in kinds(id) {
                 offer(kind, about, exe, extensions)?;
             }
+            register_app_capabilities(id, exe)?;
         }
     }
     Ok(())
@@ -372,19 +516,33 @@ fn turn_off(id: &str) -> Result<()> {
             before.calculator = None;
             keep(&before)?;
         }
+        "draw" => {
+            let mut before = load()?;
+            if is_on(id) {
+                put_back(IMAGE_EDIT, "", &before.draw_edit.take().flatten())?;
+            }
+            before.draw_edit = None;
+            keep(&before)?;
+            for (kind, _, extensions) in kinds(id) {
+                withdraw(kind, extensions);
+            }
+            unregister_app_capabilities(id);
+        }
+        "capture" | "settings" | "tasks" => write(&replace_key(), id, "0")?,
+        "terminal" => {
+            write(&replace_key(), id, "0")?;
+            erase_tree(TERMINAL_DIR_BG);
+            erase_tree(TERMINAL_DIR);
+        }
         _ => {
             for (kind, _, extensions) in kinds(id) {
                 withdraw(kind, extensions);
             }
-            for link in LINKS.iter().filter(|_| id == "browser") {
-                erase(&capabilities("URLAssociations"), link);
-            }
             if id == "browser" {
                 erase(REGISTERED, &browser_name());
                 erase_tree(&browser_key());
-            }
-            if id == "downloads" {
-                erase(&capabilities("URLAssociations"), "magnet");
+            } else {
+                unregister_app_capabilities(id);
             }
         }
     }
@@ -395,10 +553,8 @@ fn turn_off(id: &str) -> Result<()> {
 /// What fails does not keep the rest from being done: the first reason is told at the end.
 pub fn apply(root: &Path, wanted: &BTreeSet<&'static str>) -> Result<()> {
     let mut first = Ok(());
-    let mut offers = false;
     for item in catalog::items().filter(|i| i.takes.is_some()) {
         let exe = catalog::installed(root, item.id).filter(|_| wanted.contains(item.id));
-        offers |= exe.is_some() && !kinds(item.id).is_empty();
         let done = match &exe {
             Some(exe) => turn_on(item.id, exe),
             None => turn_off(item.id),
@@ -409,14 +565,9 @@ pub fn apply(root: &Path, wanted: &BTreeSet<&'static str>) -> Result<()> {
         }
     }
     let own = || -> Result<()> {
-        if offers {
-            write(&capabilities(""), "ApplicationName", apps::SUITE)?;
-            write(&capabilities(""), "ApplicationDescription", t!("Imagens, textos, vídeos, músicas, PDF, fontes e calendários"))?;
-            write(REGISTERED, apps::SUITE, &capabilities(""))?;
-        } else {
-            erase(REGISTERED, apps::SUITE);
-            erase_tree(&capabilities(""));
-        }
+        // Migrate away from the legacy aggregated RegisteredApplications entry; each app registers itself individually.
+        erase(REGISTERED, apps::SUITE);
+        erase_tree(&capabilities(""));
         for (id, key, name) in notices() {
             if catalog::installed(root, id).is_some() {
                 write(&key, "DisplayName", name)?;
@@ -457,6 +608,45 @@ pub fn list_in_windows(root: &Path, bytes: u64) -> Result<()> {
 
 pub fn leave_windows_list() {
     erase_tree(&format!(r"{UNINSTALL}\{}", apps::SUITE));
+    erase_tree(&replace_key());
+}
+
+/// Whether this Windows installation supports native shell mode (Windows 11 22H2+ with `ShellAppRuntime.exe`).
+pub fn shell_supported() -> bool {
+    rf_win::shell_switch::has_shell_app_runtime()
+}
+
+/// Path to `suitefiles-shellguard.exe` in `root`, when present.
+pub fn shell_guard(root: &Path) -> Option<PathBuf> {
+    Some(root.join(rf_win::shell_switch::GUARD_FILE)).filter(|p| p.is_file())
+}
+
+/// Whether the user's Winlogon `Shell` value currently points to the suite's guard.
+pub fn shell_is_on(root: &Path) -> bool {
+    let guard = root.join(rf_win::shell_switch::GUARD_FILE);
+    rf_win::shell_switch::is_on_in(&place::key(rf_win::shell_switch::WINLOGON), &guard)
+}
+
+/// Enables or disables opening straight into `Aversum Dock.exe` at sign-in (via `suitefiles-shellguard.exe`).
+/// Always writes `host_exe` to `shell-state.json` before setting `Winlogon\Shell`.
+pub fn set_shell(root: &Path, on: bool) -> Result<()> {
+    let key = place::key(rf_win::shell_switch::WINLOGON);
+    if !on {
+        rf_win::shell_switch::set_in(&key, Path::new(""), false).context("Winlogon Shell")?;
+        return Ok(());
+    }
+    anyhow::ensure!(shell_supported(), "native shell mode requires Windows 11 22H2+ (ShellAppRuntime.exe)");
+    let dock = catalog::installed(root, "dock").context("Aversum Dock is not installed")?;
+    let guard = shell_guard(root).context("suitefiles-shellguard.exe is not installed")?;
+    rf_win::shell_switch::write_host_exe(&apps::data_dir(), &dock).context("shell-state.json")?;
+    rf_win::shell_switch::set_in(&key, &guard, true).context("Winlogon Shell")?;
+    Ok(())
+}
+
+/// Safely reverts `Winlogon\Shell` back to Explorer (used by `setup off`, `setup shell off`, and `setup uninstall`).
+/// In `SETUP_SANDBOX`, operates only on the sandboxed key and never touches the PC's real `Winlogon\Shell`.
+pub fn undo_shell() -> bool {
+    rf_win::shell_switch::undo_in(&place::key(rf_win::shell_switch::WINLOGON), place::sandbox().is_none())
 }
 
 #[cfg(test)]
@@ -490,28 +680,59 @@ mod tests {
             std::fs::write(file, "").unwrap();
         }
         let folders = format!(r"{CLASSES}\Folder\shell\open\command");
+        let other_dir_exe = PathBuf::from(std::env::var("WINDIR").unwrap()).join(r"System32\cmd.exe");
+        let other_dir_cmd = format!("\"{}\" \"%1\"", other_dir_exe.display());
         write(DESKTOP, SAVER[0], "old.scr").unwrap();
         write(CALCULATOR_KEY, "ShellExecute", "calc.exe").unwrap();
+        write(IMAGE_EDIT, "", "mspaint.exe \"%1\"").unwrap();
         write(&folders, "", "another file manager").unwrap();
+        write(&format!(r"{CLASSES}\Directory\shell"), "", "open").unwrap();
+        write(&format!(r"{CLASSES}\Directory\shell\open\command"), "", &other_dir_cmd).unwrap();
+        // Legacy aggregated entry should be cleaned up on apply.
+        write(REGISTERED, apps::SUITE, &capabilities("")).unwrap();
 
         // Nothing of ours is there: what belongs to others stays.
         apply(&root, &BTreeSet::new()).unwrap();
         assert_eq!(read(&folders, "").as_deref(), Some("another file manager"));
         assert_eq!(read(DESKTOP, SAVER[0]).as_deref(), Some("old.scr"));
+        assert_eq!(read(IMAGE_EDIT, "").as_deref(), Some("mspaint.exe \"%1\""));
+        assert_eq!(read(REGISTERED, apps::SUITE), None);
 
         let all: BTreeSet<_> = catalog::items().filter(|i| i.takes.is_some()).map(|i| i.id).collect();
         for _ in 0..2 {
             apply(&root, &all).unwrap();
             assert!(all.iter().all(|id| is_on(id)), "{:?}", all.iter().filter(|id| !is_on(id)).collect::<Vec<_>>());
         }
+        // Individual RegisteredApplications entries exist; legacy aggregated entry does not.
+        assert_eq!(read(REGISTERED, apps::SUITE), None);
+        for suffix in ["Images", "Editor", "Player", "PDF", "Fonts", "Planner", "Draw", "Downloads", "Rumo"] {
+            let name = format!("{}.{suffix}", apps::SUITE);
+            assert!(read(REGISTERED, &name).is_some(), "missing RegisteredApplications entry {name}");
+        }
+        assert!(read(REGISTERED, "suitefiles").is_some());
+        // Other folder handler was taken over by take_over_folders.
+        assert!(rf_win::default_fm::other_folder_handler(&place::key(CLASSES)).is_none());
+        // Draw edit verb and Terminal context menu are registered.
+        assert!(read(IMAGE_EDIT, "").is_some_and(|v| v.to_lowercase().contains("draw.exe")));
+        assert!(read(&format!(r"{TERMINAL_DIR_BG}\command"), "").is_some());
+
         // One of them goes, and the rest stays.
-        let some: BTreeSet<_> = all.iter().copied().filter(|id| !["lock", "viewer"].contains(id)).collect();
+        let some: BTreeSet<_> = all.iter().copied().filter(|id| !["lock", "viewer", "draw", "terminal"].contains(id)).collect();
         apply(&root, &some).unwrap();
-        assert!(!is_on("lock") && !is_on("viewer") && is_on("calculator") && is_on("editor") && is_on("dock"));
+        assert!(!is_on("lock") && !is_on("viewer") && !is_on("draw") && !is_on("terminal") && is_on("calculator") && is_on("editor") && is_on("dock") && is_on("capture"));
         assert_eq!(read(DESKTOP, SAVER[0]).as_deref(), Some("old.scr"));
         assert_eq!(read(DESKTOP, SAVER[3]), None);
-        assert_eq!(read(&capabilities("FileAssociations"), ".png"), None);
-        assert!(read(&capabilities("FileAssociations"), ".txt").is_some());
+        assert_eq!(read(IMAGE_EDIT, "").as_deref(), Some("mspaint.exe \"%1\""));
+        assert_eq!(read(REGISTERED, &format!("{}.Images", apps::SUITE)), None);
+        assert_eq!(read(REGISTERED, &format!("{}.Draw", apps::SUITE)), None);
+        assert!(read(REGISTERED, &format!("{}.Editor", apps::SUITE)).is_some());
+        assert_eq!(read(&format!(r"{TERMINAL_DIR_BG}\command"), ""), None);
+
+        // UserChoice status reading in sandbox.
+        assert_eq!(default_status("pdf"), Some(rf_win::control::defaults::Status::Pending));
+        write(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoiceLatest\ProgId", "ProgId", &progid("Paper")).unwrap();
+        assert_eq!(default_status("pdf"), Some(rf_win::control::defaults::Status::Active));
+        assert_eq!(default_status("draw"), None);
 
         start_menu(&root).unwrap();
         let link = place::start_folder().unwrap().join("Calculadora.lnk");
@@ -527,6 +748,8 @@ mod tests {
         write(DESKTOP, SAVER[3], "120").unwrap();
         apply(&root, &BTreeSet::new()).unwrap();
         assert_eq!([0, 1, 3].map(|i| read(DESKTOP, SAVER[i])), [Some("old.scr".into()), None, Some("120".into())]);
+        // Other folder handler was restored on disable.
+        assert_eq!(rf_win::default_fm::other_folder_handler(&place::key(CLASSES)).map(|h| h.command), Some(other_dir_cmd));
         apply(&root, &all).unwrap();
         write(DESKTOP, SAVER[0], "theirs.scr").unwrap();
         apply(&root, &BTreeSet::new()).unwrap();
@@ -539,6 +762,15 @@ mod tests {
         assert!(!is_on("lock") && read(DESKTOP, SAVER[0]).is_none());
 
         list_in_windows(&root, 4096).unwrap();
+        // Native shell on/off in sandbox (never touches real Winlogon\Shell).
+        if shell_supported() {
+            assert!(!shell_is_on(&root));
+            set_shell(&root, true).unwrap();
+            assert!(shell_is_on(&root));
+            assert!(rf_win::shell_switch::read_host_exe(&apps::data_dir()).is_some_and(|p| p.ends_with("Aversum Dock.exe")));
+            assert!(undo_shell());
+            assert!(!shell_is_on(&root));
+        }
         apply(&root, &BTreeSet::new()).unwrap();
         leave_windows_list();
         assert!(!all.iter().any(|id| is_on(id)) && !before_file().exists());

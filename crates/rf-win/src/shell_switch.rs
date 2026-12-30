@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+pub const WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 
 /// The guard's file name, next to suitefiles.exe in an installed copy.
 pub const GUARD_FILE: &str = "suitefiles-shellguard.exe";
@@ -43,20 +43,30 @@ pub fn names_guard(value: &str, guard: &Path) -> bool {
     v.eq_ignore_ascii_case(&guard.display().to_string())
 }
 
+/// The user's `Shell` value now under `winlogon_key`, when there is one.
+pub fn current_in(winlogon_key: &str) -> Option<String> {
+    windows_registry::CURRENT_USER.open(winlogon_key).ok()?.get_string("Shell").ok().filter(|v| !v.trim().is_empty())
+}
+
 /// The user's `Shell` value now, when there is one.
 pub fn current() -> Option<String> {
-    windows_registry::CURRENT_USER.open(WINLOGON).ok()?.get_string("Shell").ok().filter(|v| !v.trim().is_empty())
+    current_in(WINLOGON)
+}
+
+/// Whether the switch is on under `winlogon_key`: its `Shell` value names this guard.
+pub fn is_on_in(winlogon_key: &str, guard: &Path) -> bool {
+    current_in(winlogon_key).is_some_and(|v| names_guard(&v, guard))
 }
 
 /// Whether the switch is on: the user's `Shell` value names this guard.
 pub fn is_on(guard: &Path) -> bool {
-    current().is_some_and(|v| names_guard(&v, guard))
+    is_on_in(WINLOGON, guard)
 }
 
-/// Turns it on (from the next sign-in) or off (Explorer at the next sign-in). Off deletes the value only when it names a guard of
-/// ours: a shell the user set up some other way is left alone.
-pub fn set(guard: &Path, on: bool) -> windows::core::Result<()> {
-    let key = windows_registry::CURRENT_USER.create(WINLOGON)?;
+/// Turns the shell switch on or off under `winlogon_key`. Off deletes the value only when it names a guard of ours:
+/// a shell the user set up some other way is left alone.
+pub fn set_in(winlogon_key: &str, guard: &Path, on: bool) -> windows::core::Result<()> {
+    let key = windows_registry::CURRENT_USER.create(winlogon_key)?;
     if on {
         key.set_string("Shell", value_for(guard))
     } else {
@@ -65,6 +75,28 @@ pub fn set(guard: &Path, on: bool) -> windows::core::Result<()> {
             _ => Ok(()),
         }
     }
+}
+
+/// Turns it on (from the next sign-in) or off (Explorer at the next sign-in). Off deletes the value only when it names a guard of
+/// ours: a shell the user set up some other way is left alone.
+pub fn set(guard: &Path, on: bool) -> windows::core::Result<()> {
+    set_in(WINLOGON, guard, on)
+}
+
+/// Writes `host_exe` (e.g. `Aversum Dock.exe`) to `shell-state.json` inside `state_dir` and clears any prior
+/// fallback record so the guard starts the chosen host cleanly at the next sign-in.
+pub fn write_host_exe(state_dir: &Path, host_exe: &Path) -> std::io::Result<()> {
+    let path = rf_shellguard::statefile::path_in(state_dir);
+    let mut file = rf_shellguard::statefile::ShellStateFile::load(&path);
+    file.set_host_exe(&host_exe.display().to_string());
+    file.clear_fallback();
+    file.save(&path)
+}
+
+/// Reads `host_exe` from `shell-state.json` inside `state_dir` without modifying the file.
+pub fn read_host_exe(state_dir: &Path) -> Option<String> {
+    let path = rf_shellguard::statefile::path_in(state_dir);
+    rf_shellguard::statefile::ShellStateFile::peek(&path).host_exe().map(str::to_string)
 }
 
 /// Whether a `Shell` value (as read) is one of ours: it names the guard, wherever that copy was installed. Pure.
@@ -177,20 +209,25 @@ pub fn start_guard(guard: &Path) -> std::io::Result<()> {
 /// the value gone and no shell running, a started explorer.exe becomes the shell. When Explorer is the shell already (the switch
 /// was only set for the next sign-in) nothing is started: a second explorer.exe would just open a folder window.
 /// NOT tried on a session whose shell is suitefiles (the real shell is never switched on this PC).
-pub fn undo_for_uninstall() -> bool {
-    if !current().is_some_and(|v| is_ours(&v)) {
+/// Like [`undo_for_uninstall`], targeting `winlogon_key` (allows sandboxed tests without touching real Winlogon).
+pub fn undo_in(winlogon_key: &str, spawn_explorer: bool) -> bool {
+    if !current_in(winlogon_key).is_some_and(|v| is_ours(&v)) {
         return false;
     }
-    if let Err(e) = set(Path::new(""), false) {
+    if let Err(e) = set_in(winlogon_key, Path::new(""), false) {
         log::warn!("uninstall: the Winlogon Shell value could not be removed: {e}");
     }
-    if !explorer_is_shell() {
+    if spawn_explorer && !explorer_is_shell() {
         let root = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         if let Err(e) = std::process::Command::new(root.join("explorer.exe")).spawn() {
             log::warn!("uninstall: Explorer could not be started: {e}");
         }
     }
     true
+}
+
+pub fn undo_for_uninstall() -> bool {
+    undo_in(WINLOGON, true)
 }
 
 #[cfg(test)]
@@ -227,5 +264,39 @@ mod tests {
         assert_eq!(shell_app_runtime_path_in(None), Path::new(r"C:\Windows\System32\ShellAppRuntime.exe"));
         assert_eq!(shell_app_runtime_path_in(Some(OsStr::new(""))), Path::new(r"C:\Windows\System32\ShellAppRuntime.exe"));
         assert_eq!(shell_app_runtime_path_in(Some(OsStr::new(r"D:\Win"))), Path::new(r"D:\Win\System32\ShellAppRuntime.exe"));
+    }
+
+    #[test]
+    fn scratch_winlogon_set_undo_and_host_state_work_safely() {
+        let scratch = format!(r"Software\aversum-test-shell-switch-{}", std::process::id());
+        let winlogon = format!(r"{scratch}\Winlogon");
+        let _ = windows_registry::CURRENT_USER.remove_tree(&scratch);
+
+        let guard = Path::new(r"C:\Apps\Aversum\suitefiles-shellguard.exe");
+        assert!(!is_on_in(&winlogon, guard));
+
+        // Another shell is never deleted by turning ours off or undoing.
+        windows_registry::CURRENT_USER.create(&winlogon).unwrap().set_string("Shell", r"C:\Other\shell.exe").unwrap();
+        assert!(!undo_in(&winlogon, false));
+        set_in(&winlogon, guard, false).unwrap();
+        assert_eq!(current_in(&winlogon).as_deref(), Some(r"C:\Other\shell.exe"));
+
+        // Enabling sets our guard; disabling and undo clear it cleanly.
+        set_in(&winlogon, guard, true).unwrap();
+        assert!(is_on_in(&winlogon, guard));
+        assert!(undo_in(&winlogon, false));
+        assert!(!is_on_in(&winlogon, guard));
+        assert_eq!(current_in(&winlogon), None);
+
+        // host_exe writes into shell-state.json cleanly.
+        let dir = std::env::temp_dir().join(format!("rf-shell-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dock = Path::new(r"C:\Apps\Aversum\Aversum Dock.exe");
+        write_host_exe(&dir, dock).unwrap();
+        let state = rf_shellguard::statefile::ShellStateFile::peek(&rf_shellguard::statefile::path_in(&dir));
+        assert_eq!(state.host_exe(), Some(r"C:\Apps\Aversum\Aversum Dock.exe"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = windows_registry::CURRENT_USER.remove_tree(&scratch);
     }
 }

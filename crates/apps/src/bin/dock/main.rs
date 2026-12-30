@@ -13,6 +13,7 @@ mod bar;
 mod blue;
 mod clips;
 mod commands;
+mod desktop;
 mod displays;
 mod edge;
 mod emoji;
@@ -25,8 +26,10 @@ mod menu;
 mod notices;
 mod peek;
 mod quick;
+mod shell;
 mod snapper;
 mod sound;
+mod startup;
 mod switcher;
 mod tiler;
 mod tray;
@@ -90,11 +93,68 @@ fn show_taskbar(on: bool, cx: &mut App) {
     }
 }
 
-/// Keep the place of the dock free of maximised windows, or give it back. Only in the place of Windows' taskbar.
+/// Turn taskbar hiding on or off at runtime without closing the dock.
+fn set_taskbar_hiding(on: bool, cx: &mut App) {
+    if apart() {
+        return;
+    }
+    if on {
+        let already = {
+            let t = cx.global_mut::<Taskbar>();
+            t.shown = false;
+            if let Some(hider) = &t.hider {
+                hider.set_wanted(true);
+                true
+            } else {
+                false
+            }
+        };
+        if already {
+            keep_place(kit::style::current().text_scale(), cx);
+            return;
+        }
+        let start = cx.background_executor().spawn(async { win::hide_taskbar() });
+        cx.spawn(async move |cx| {
+            let hider = start.await;
+            let _ = cx.update(|cx| {
+                if let Some(hider) = hider {
+                    let t = cx.global_mut::<Taskbar>();
+                    if t.hider.is_none() {
+                        t.shown = false;
+                        t.hider = Some(hider);
+                        keep_place(kit::style::current().text_scale(), cx);
+                    } else {
+                        cx.background_executor()
+                            .spawn(async move { hider.finish(std::time::Duration::from_secs(3)) })
+                            .detach();
+                    }
+                }
+            });
+        })
+        .detach();
+    } else {
+        let hider = {
+            let t = cx.global_mut::<Taskbar>();
+            t.shown = false;
+            t.hider.take()
+        };
+        if let Some(hider) = hider {
+            cx.background_executor()
+                .spawn(async move { hider.finish(std::time::Duration::from_secs(3)) })
+                .detach();
+        }
+    }
+}
+
+/// Keep the place of the dock free of maximised windows, or give it back. Only in the place of Windows' taskbar,
+/// or via `WorkAreaKeeper` in native `--shell` mode.
 fn keep_place(scale: f32, cx: &App) {
+    let (band, edge) = edge::kept(&edge::dock(), scale);
     if let Some(hider) = &cx.global::<Taskbar>().hider {
-        let (band, edge) = edge::kept(&edge::dock(), scale);
         hider.set_band_on(band, edge);
+    }
+    if shell::is_shell() {
+        shell::set_band(band, edge, cx);
     }
 }
 
@@ -235,8 +295,13 @@ fn close_when_left<V: Render>(window: &mut Window, cx: &mut gpui::Context<V>) {
 /// What a second start asks of the dock that runs.
 fn message(args: &[String]) -> &str {
     const PEEKS: [&str; 9] = ["peek-1", "peek-2", "peek-3", "peek-4", "peek-5", "peek-6", "peek-7", "peek-8", "peek-9"];
+    if shell::is_shell_args(args) {
+        return "shell";
+    }
     match args.first().map(String::as_str) {
         Some("--quit") => "quit",
+        Some("--taskbar") | Some("--taskbar-on") => "taskbar-on",
+        Some("--taskbar-off") => "taskbar-off",
         Some("--windows") => "windows",
         Some("--clips") => "clips",
         Some("--emoji") => "emoji",
@@ -244,6 +309,7 @@ fn message(args: &[String]) -> &str {
         Some("--commands") => "commands",
         Some("--weather") => "weather",
         Some("--style") => apps::dock::CHANGED,
+        Some("--settings") => apps::dock::SETTINGS,
         // For the window in front, as Win and an arrow do.
         Some("--step") => args.get(1).map(String::as_str).filter(|s| side(s).is_some()).unwrap_or("launcher"),
         Some("--peek") => args.get(1).and_then(|n| n.parse::<usize>().ok()).and_then(|n| PEEKS.get(n.wrapping_sub(1)).copied()).unwrap_or("launcher"),
@@ -255,6 +321,24 @@ fn message(args: &[String]) -> &str {
         },
         _ => "launcher",
     }
+}
+
+/// Whether `setup` has enabled the dock replacement in `HKCU\...\Run\Aversum Dock`.
+fn dock_replaced_in_registry() -> bool {
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    let name = format!("{} Dock", apps::SUITE);
+    windows_registry::CURRENT_USER.open(RUN).ok().and_then(|k| k.get_string(&name).ok()).is_some()
+}
+
+/// Pure decision for whether the dock starts with Windows' taskbar hidden.
+fn should_hide_taskbar(args: &[String], is_apart: bool, replaced_in_registry: bool) -> bool {
+    if is_apart || shell::is_shell_args(args) || args.iter().any(|a| a == "--no-taskbar" || a == "--taskbar-off") {
+        return false;
+    }
+    if args.iter().any(|a| a == "--taskbar" || a == "--taskbar-on") {
+        return true;
+    }
+    replaced_in_registry
 }
 
 fn volume_key(message: &str) -> Option<rf_win::winkey::queue::VolumeKey> {
@@ -280,21 +364,34 @@ fn side(name: &str) -> Option<apps::tiling::Side> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--desktop-preview") {
+        kit::run(|cx| {
+            if let Err(e) = desktop::open_preview(cx) {
+                eprintln!("the desktop preview did not open: {e:#}");
+                cx.quit();
+            }
+        });
+        return;
+    }
     let message = message(&args);
     let _guard = match rf_win::single_instance::acquire_app(apps::dock::app_name(), message) {
         rf_win::single_instance::Role::Primary(guard) => guard,
         rf_win::single_instance::Role::Forwarded => return,
     };
-    if message == "quit" {
+    if matches!(message, "quit" | "taskbar-off") {
         return;
     }
-    let hider = args.iter().any(|a| a == "--taskbar").then(win::hide_taskbar).flatten();
+    let shell_mode = shell::is_shell_args(&args);
+    shell::set_shell_mode(shell_mode);
+    let hide = should_hide_taskbar(&args, apart(), dock_replaced_in_registry());
+    let hider = hide.then(win::hide_taskbar).flatten();
     kit::run_many(move |cx| {
         cx.set_global(Panels::default());
         cx.set_global(Taskbar { hider, shown: false });
         cx.observe_global::<kit::Palette>(refit_panel).detach();
         cx.on_app_quit(|cx| {
             tray::end(cx);
+            shell::stop(cx);
             // Give the taskbar back before the process ends.
             if let Some(t) = cx.global_mut::<Taskbar>().hider.take() {
                 t.finish(std::time::Duration::from_secs(3));
@@ -302,6 +399,10 @@ fn main() {
             async {}
         })
         .detach();
+        if shell_mode {
+            let (band, edge) = edge::kept(&edge::dock(), kit::style::current().text_scale());
+            shell::start(band, edge, cx);
+        }
         // Alarms ring with the clock closed.
         apps::ring::keep();
         apps::plan::keep_watch();
@@ -315,7 +416,49 @@ fn main() {
         if let Err(e) = bar::open(cx) {
             eprintln!("the dock did not open: {e:#}");
             cx.quit();
+        } else if shell_mode {
+            if let Err(e) = desktop::open(cx) {
+                eprintln!("the desktop did not open: {e:#}");
+            }
+            shell::signal_ready(cx);
+            startup::run_once_per_sign_in();
         }
         suite::attend::<agents::Agents>(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(list: &[&str]) -> Vec<String> {
+        list.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn taskbar_messages_do_not_fall_back_to_launcher() {
+        assert_eq!(message(&s(&["--taskbar-on"])), "taskbar-on");
+        assert_eq!(message(&s(&["--taskbar-off"])), "taskbar-off");
+        assert_eq!(message(&s(&["--taskbar"])), "taskbar-on");
+        assert_eq!(message(&s(&["--settings"])), apps::dock::SETTINGS);
+    }
+
+    #[test]
+    fn taskbar_auto_hiding_respects_flags_sandbox_and_registry() {
+        // Explicit flags win over registry.
+        assert!(should_hide_taskbar(&s(&["--taskbar"]), false, false));
+        assert!(should_hide_taskbar(&s(&["--taskbar-on"]), false, false));
+        assert!(!should_hide_taskbar(&s(&["--no-taskbar"]), false, true));
+        assert!(!should_hide_taskbar(&s(&["--taskbar-off"]), false, true));
+        // Isolated test runs (SUITE_DATA_DIR) never hide the real taskbar.
+        assert!(!should_hide_taskbar(&s(&["--taskbar"]), true, true));
+        assert!(!should_hide_taskbar(&s(&[]), true, true));
+        // Plain start follows the registry state.
+        assert!(should_hide_taskbar(&s(&[]), false, true));
+        assert!(!should_hide_taskbar(&s(&[]), false, false));
+        // Native shell mode never uses Explorer's TaskbarHider.
+        assert!(!should_hide_taskbar(&s(&["--shell"]), false, true));
+        assert!(!should_hide_taskbar(&s(&["--shell", "--mode", "shell"]), false, true));
+        assert_eq!(message(&s(&["--shell", "--mode", "shell"])), "shell");
+    }
 }

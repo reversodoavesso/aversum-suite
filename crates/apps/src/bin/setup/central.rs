@@ -225,9 +225,15 @@ impl Setup {
             let changes = self.central.newer().is_some_and(|o| o.change.contains(item.id));
             let place = item.takes.map(|_| MenuItem::new(t!("Usar no lugar do Windows")).checked(on).on_click(press(cx, Act::Place { id: id(), on: !on })));
             let menu = place.into_iter().chain([MenuItem::new(t!("Remover")).icon(IconName::Trash).danger().on_click(press(cx, Act::AskAway { id: id() }))]).collect();
+            let status = on.then(|| self.default_badge(item.id, cx));
+            let (badge, confirm) = match status {
+                Some((b, c)) => (Some(b), c),
+                None => (None, None),
+            };
             control
                 .when(changes, |d| d.child(Badge::new(t!("Versão nova"), Tone::Accent)))
-                .when(on, |d| d.child(Badge::new(t!("No lugar do Windows"), Tone::Neutral)))
+                .children(badge)
+                .children(confirm)
                 .when(opens(item.id), |d| d.child(Button::new(named("open"), t!("Abrir")).compact().on_click(press(cx, Act::Launch { id: id() }))))
                 .child(MenuButton::new(named("more"), tf!("Mais ações para {}", lang::say(item.name)), menu).icon_only(IconName::Ellipsis))
         } else {
@@ -350,12 +356,18 @@ impl Setup {
                 .about(t!("O Dock confere uma vez por dia. Nada é instalado sem você pedir.")).icon(IconName::Bell).into_any_element(),
             SettingRow::new(t!("De onde vêm as versões"), MenuButton::new("from", t!("Escolher"), places)).about(from).icon(IconName::HardDrive).into_any_element(),
         ], cx).into_any_element());
-        out.push(setting_group(t!("Suíte inteira"), [
+        let mut suite_rows = vec![
             SettingRow::new(t!("Lugar do Windows"), Button::new("places", t!("Escolher")).compact().on_click(press(cx, Act::Wizard { page: 1 })))
                 .about(t!("O que abre no lugar dos aplicativos do Windows, e quais deles remover")).icon(IconName::AppWindow).into_any_element(),
+        ];
+        if let Some(row) = self.shell_mode_row(cx) {
+            suite_rows.push(row);
+        }
+        suite_rows.push(
             SettingRow::new(tf!("Desinstalar o {}", apps::SUITE), Button::new("leave", t!("Desinstalar tudo")).compact().on_click(press(cx, Act::Leaving(true))))
                 .about(t!("Seus arquivos e ajustes ficam no computador")).icon(IconName::Trash).into_any_element(),
-        ], cx).into_any_element());
+        );
+        out.push(setting_group(t!("Suíte inteira"), suite_rows, cx).into_any_element());
         out
     }
 

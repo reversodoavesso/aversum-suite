@@ -35,11 +35,23 @@ fn order(args: &[String]) -> Result<()> {
         ["on"] => {
             let all: BTreeSet<_> = catalog::items().map(|i| i.id).filter(|id| catalog::installed(&root, id).is_some()).collect();
             anyhow::ensure!(!all.is_empty(), "nothing is installed in {}", root.display());
+            let dock_was_on = registry::is_on("dock");
             registry::apply(&root, &all)?;
             work::lists(&root)?;
+            work::sync_dock(&root, all.contains("dock"), dock_was_on);
         }
         // The programs stay, and open from the Start menu.
-        ["off"] => registry::apply(&root, &BTreeSet::new())?,
+        ["off"] => {
+            let dock_was_on = registry::is_on("dock");
+            registry::undo_shell();
+            registry::apply(&root, &BTreeSet::new())?;
+            work::sync_dock(&root, false, dock_was_on);
+        }
+        // Native shell mode: boot directly into Aversum Dock via suitefiles-shellguard.exe.
+        ["shell", "on"] => registry::set_shell(&root, true)?,
+        ["shell", "off"] => {
+            registry::undo_shell();
+        }
         // The names of the Start menu, after the language changed.
         ["names"] => registry::start_menu(&root)?,
         // The dock asks for it when it starts, and `install-suite.ps1` at its end.
@@ -62,7 +74,7 @@ fn order(args: &[String]) -> Result<()> {
             std::io::Write::write_all(&mut file, secret.as_bytes())?;
             println!("{to} holds the secret half: keep a copy away from this PC and out of the repository.\nFor crates/apps/release.txt: key | {public}");
         }
-        _ => bail!("say `updates`, `on`, `off`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes]` or `key <file>`"),
+        _ => bail!("say `updates`, `on`, `off`, `shell on`, `shell off`, `uninstall`, `pack <build> <file> [notes]`, `release <build> <folder> [notes]` or `key <file>`"),
     }
     println!("done");
     Ok(())
