@@ -14,11 +14,13 @@ pub use linux::{agentpipe, dock, encoding, fileops, film, fonts, picture_to_clip
 #[cfg(target_os = "linux")]
 pub use rf_linux::*;
 
+pub mod after;
 pub mod disk;
 pub mod held;
 #[cfg(any(target_os = "linux", test))]
 mod line;
 pub mod ready;
+pub mod scan;
 
 /// The name of this PC, as the user knows it.
 pub fn computer_name() -> Option<String> {

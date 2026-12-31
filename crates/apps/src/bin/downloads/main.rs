@@ -8,8 +8,10 @@ mod feed;
 mod find;
 mod link;
 mod meta;
+mod metalink;
 mod net;
 mod panes;
+mod queue;
 mod release;
 mod rules;
 mod saved;
@@ -185,6 +187,34 @@ acts! {
     NoticeGet { at: usize },
     NoticeRead,
     NoticeClear,
+    /// The queue: how many at once, a link first or last, its own limit, and the hours.
+    AtOnce(usize),
+    QueueFirst { id: String },
+    QueueLast { id: String },
+    LinkLimit { id: String, which: usize },
+    HoursOn { on: bool },
+    HoursFrom(usize),
+    HoursTo(usize),
+    SlowOn { on: bool },
+    SlowFrom(usize),
+    SlowTo(usize),
+    SlowLimit(usize),
+    /// What the PC does when all ended: 0 nothing, 1 sleep, 2 shut down. Only for this time.
+    After(usize),
+    AfterCancel,
+    AfterNow,
+    WatchFolder,
+    WatchOff,
+    Clipboard { on: bool },
+    ClipTake,
+    ClipDrop,
+    /// The hash of a file that is ready, and the check of it against one given.
+    Hash { id: String },
+    HashCheck,
+    HashCopy,
+    HashClose,
+    /// Microsoft Defender looks at it.
+    Scan { id: String },
 }
 
 fn default_true() -> bool {
@@ -209,6 +239,8 @@ pub enum State {
     Going,
     #[default]
     Paused,
+    /// Waits for its turn in the queue.
+    Queued,
     /// Whole, and sent on to others.
     Sharing,
     Whole,
@@ -295,6 +327,8 @@ impl Item {
                 [Some(of), Some(format!("{}/s", size_text(self.down))), left, from].into_iter().flatten().collect::<Vec<_>>().join(", ")
             }
             State::Paused => tf!("Parado em {of}"),
+            State::Queued if self.done > 0 => tf!("Na fila, em {of}"),
+            State::Queued => t!("Na fila").into(),
             State::Sharing => {
                 let whom = tn!(self.peers, "1 pessoa", "{} pessoas", self.peers);
                 let share = if self.total > 0 { self.sent * 100 / self.total } else { 0 };
@@ -361,6 +395,15 @@ struct Kept {
     accept: bool,
     /// The open catalogs may be asked about what was found. Off until the user turns it on.
     metadata: bool,
+    /// How many links come at once. 0 is [`queue::AT_ONCE`].
+    at_once: usize,
+    /// The hours when the queue goes, and those with another speed.
+    hours: queue::Hours,
+    slow: queue::Hours,
+    /// A folder whose torrents and Metalinks are taken by themselves. Empty is none.
+    watch: PathBuf,
+    /// Links that are copied are offered. Off unless the user turns it on.
+    clipboard: bool,
     sorts: sort::Sorts,
     links: Vec<link::Kept>,
     torrents: BTreeMap<String, Torrent>,
@@ -442,6 +485,8 @@ fn alone() -> bool {
 enum Asked {
     Link(String),
     Torrent(String),
+    /// The addresses of one file, from the web or a file.
+    Metalink(String),
 }
 
 fn asked(text: &str) -> Option<Asked> {
@@ -449,6 +494,8 @@ fn asked(text: &str) -> Option<Asked> {
     let is = |start: &str| text.get(..start.len()).is_some_and(|s| s.eq_ignore_ascii_case(start));
     if is("magnet:?") {
         Some(Asked::Torrent(format!("magnet:{}", &text[7..])))
+    } else if metalink::is(text) && ((is("https://") || is("http://")) || Path::new(text).is_file()) {
+        Some(Asked::Metalink(text.into()))
     } else if (is("https://") || is("http://")) && url::Url::parse(text).is_ok_and(|u| u.host().is_some()) {
         Some(Asked::Link(text.into()))
     } else if Path::new(text).extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent")) && Path::new(text).is_file() {
@@ -551,6 +598,19 @@ pub struct Downloads {
     running: std::collections::HashSet<u64>,
     /// When the subscriptions were last looked over.
     subs_looked: i64,
+    /// What the PC does when all ended, for this time only; since when it counts down; whether something went since it was chosen.
+    after: Option<system::after::After>,
+    ending: Option<std::time::Instant>,
+    armed: bool,
+    seconds: u32,
+    /// The watched folder is being looked at.
+    scanning: bool,
+    /// A link that was copied, offered; and a mark of what the clipboard held last.
+    copied: Option<String>,
+    copied_mark: u64,
+    check: Option<queue::Check>,
+    /// Whether there is an antivirus to ask.
+    antivirus: bool,
 }
 
 impl EventEmitter<Note> for Downloads {}
@@ -656,11 +716,13 @@ impl Downloads {
                 let sort = self.next.take();
                 self.look(Wish { from: torrent::Given::Text(from), into, private: false, sort, auto: false }, cx);
             }
+            Some(Asked::Metalink(from)) => self.add_metalink(from, into, cx),
             Some(Asked::Link(url)) => {
                 let sort = self.next.take().unwrap_or_default();
                 let id = self.kept.links.iter().map(|l| l.id).max().unwrap_or(0) + 1;
-                self.kept.links.push(link::Kept { id, url, sort, folder: into.unwrap_or_default(), ..Default::default() });
-                self.run(id);
+                let order = self.kept.links.iter().map(|l| l.order).max().unwrap_or(0) + 1;
+                self.kept.links.push(link::Kept { id, url, sort, folder: into.unwrap_or_default(), queued: true, order, ..Default::default() });
+                self.queue();
                 self.keep();
                 self.tick(cx);
             }
@@ -692,6 +754,10 @@ impl Downloads {
                 self.runs.remove(&id);
                 self.before.remove(&id);
                 self.had.insert(id, run.done.load(Relaxed));
+                // It left the queue: whole, failed, or stopped by the user, who took it out before.
+                if let Some(mine) = self.kept.links.iter_mut().find(|l| l.id == id) && (now.whole || end.is_err()) {
+                    mine.queued = false;
+                }
                 match end {
                     Err(why) => {
                         self.failed.insert(id, why);
@@ -726,6 +792,7 @@ impl Downloads {
                 (Some(_), _) => State::Going,
                 _ if l.whole => State::Whole,
                 (_, Some(why)) => State::Failed(why.clone()),
+                _ if l.queued => State::Queued,
                 _ => State::Paused,
             };
             Item {
@@ -1120,7 +1187,9 @@ impl Part for Downloads {
         .own(&["sort", "into", "always", "next", "among", "sort-folder", "sort-back", "sort-forget", "sort-each", "sort-new", "go", "find", "halt", "kind", "size", "from", "order", "alive", "get", "page", "site", "faults", "source", "back", "use", "address", "set", "unset", "save", "test", "test-all",
             "picture", "answer", "import", "new-feed", "forget", "open-trackers", "save-trackers", "give", "copy-link", "save-file", "near", "accept",
             "group", "expand", "details", "metadata", "catalog-add", "trackers-list", "trackers-probe", "trackers-drop-dead", "trackers-policy", "trackers-target", "trackers-find", "trackers-apply",
-            "subscribe", "rule-new", "rule-edit", "rule-close", "rule-save", "rule-forget", "rule-on", "rule-run", "rule-res", "rule-feed", "rule-auto", "rule-preview", "notice-get", "notice-read", "notice-clear"])
+            "subscribe", "rule-new", "rule-edit", "rule-close", "rule-save", "rule-forget", "rule-on", "rule-run", "rule-res", "rule-feed", "rule-auto", "rule-preview", "notice-get", "notice-read", "notice-clear",
+            "at-once", "queue-first", "queue-last", "link-limit", "hours-on", "hours-from", "hours-to", "slow-on", "slow-from", "slow-to", "slow-limit", "after", "after-cancel", "after-now",
+            "watch-folder", "watch-off", "clipboard", "clip-take", "clip-drop", "hash", "hash-check", "hash-copy", "hash-close", "scan"])
         .commands(&[
             Command::read("list", "Lists the downloads, with how far each one is"),
             Command::reaches("add", "Downloads an address, or reads a magnet link or a .torrent file so that the user chooses its files", m!("O endereço será acessado e o arquivo dele baixado.")).with(r#"{"address":"https://example.com/file.zip"}"#),
@@ -1155,6 +1224,7 @@ impl Part for Downloads {
                 this.front = window.is_window_active() && !this.hidden;
                 this.rest(window);
                 this.tick(cx);
+                this.every_second(cx);
                 this.subscriptions(cx);
             });
             if gone.is_err() {
@@ -1193,6 +1263,7 @@ impl Part for Downloads {
             runs: HashMap::new(), before: HashMap::new(), failed: HashMap::new(), had: HashMap::new(), seen: Vec::new(), sent: HashMap::new(), round: 0, writer: Some(writer), asking: false, field,
             speeds: VecDeque::new(), free: None, picked: None, next: None, among: None, sort_name, prefs: false, saved: std::time::Instant::now(), hidden: false, minimized: false, player: false, nearby: seek::near().is_some(), front: true, words, players: Vec::new(),
             subs, rule: None, running: Default::default(), subs_looked: 0,
+            after: None, ending: None, armed: false, seconds: 0, scanning: false, copied: None, copied_mark: 0, check: None, antivirus: system::scan::offered(),
         };
         let halves: Vec<_> = this.kept.links.iter().filter(|l| !l.whole).cloned().collect();
         job(cx, move || halves.into_iter().map(|l| (l.id, l.had())).collect::<HashMap<_, _>>(), |this, had, cx| {
@@ -1430,6 +1501,9 @@ impl Part for Downloads {
             Act::TrackersList(_) | Act::TrackersProbe | Act::TrackersDropDead | Act::TrackersPolicy(_) | Act::TrackersTarget(_) | Act::TrackersFind | Act::TrackersApply => return self.tracking_act(act, window, cx),
             Act::Subscribe | Act::RuleNew | Act::RuleEdit { .. } | Act::RuleClose | Act::RuleSave | Act::RuleForget { .. } | Act::RuleOn { .. } | Act::RuleRun { .. } | Act::RuleRes { .. } | Act::RuleFeed { .. }
                 | Act::RuleAuto { .. } | Act::RulePreview | Act::NoticeGet { .. } | Act::NoticeRead | Act::NoticeClear => return self.subs_act(act, window, cx),
+            Act::AtOnce(_) | Act::QueueFirst { .. } | Act::QueueLast { .. } | Act::LinkLimit { .. } | Act::HoursOn { .. } | Act::HoursFrom(_) | Act::HoursTo(_) | Act::SlowOn { .. } | Act::SlowFrom(_)
+                | Act::SlowTo(_) | Act::SlowLimit(_) | Act::After(_) | Act::AfterCancel | Act::AfterNow | Act::WatchFolder | Act::WatchOff | Act::Clipboard { .. } | Act::ClipTake | Act::ClipDrop
+                | Act::Hash { .. } | Act::HashCheck | Act::HashCopy | Act::HashClose | Act::Scan { .. } => return self.queue_act(act, window, cx),
             Act::Metadata { on } => {
                 self.kept.metadata = on;
                 self.seek.details = None;
@@ -1499,16 +1573,28 @@ impl Part for Downloads {
                 self.keep();
             }
             Act::Pause { id } => match link_id(&id) {
-                Some(l) => if let Some(run) = self.runs.get(&l) {
-                    run.stop.store(true, Relaxed);
-                },
+                Some(l) => {
+                    if let Some(run) = self.runs.get(&l) {
+                        run.stop.store(true, Relaxed);
+                    }
+                    if let Some(mine) = self.kept.links.iter_mut().find(|k| k.id == l) {
+                        mine.queued = false;
+                    }
+                    self.keep();
+                }
                 None => self.torrent(&id.clone(), cx, move |e| e.pause(&id, true)),
             },
             Act::Resume { id } => match link_id(&id) {
                 // The old thread still holds the file: two of them would mix it up.
                 Some(l) if self.runs.contains_key(&l) => return failed(t!("O download ainda está parando. Tente em um instante.")),
                 Some(l) => {
-                    self.run(l);
+                    // To the queue: it starts at once when there is room for it.
+                    if let Some(mine) = self.kept.links.iter_mut().find(|k| k.id == l) {
+                        mine.queued = true;
+                    }
+                    self.failed.remove(&l);
+                    self.queue();
+                    self.keep();
                     self.tick(cx);
                 }
                 None => self.torrent(&id.clone(), cx, move |e| e.pause(&id, false)),
@@ -1534,11 +1620,7 @@ impl Part for Downloads {
             }),
             Act::Limit(which) => {
                 self.kept.limit = which.min(LIMITS.len() - 1);
-                let limit = self.kept.limit();
-                self.limit.store(limit, Relaxed);
-                if let Some(e) = &self.engine {
-                    e.limit(limit);
-                }
+                self.apply_limit();
                 self.keep();
             }
             Act::Share(which) => {

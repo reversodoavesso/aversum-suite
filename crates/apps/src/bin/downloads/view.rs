@@ -57,12 +57,14 @@ impl Downloads {
     fn coming(&self, i: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Palette::get(cx);
         let id = item.id.clone();
-        let menu = vec![
+        let mut menu = vec![
             MenuItem::new(t!("Mostrar na pasta")).icon(IconName::FolderOpen).disabled(item.path.as_os_str().is_empty()).on_click(press(cx, Act::Show { id: id.clone() })),
             MenuItem::new(t!("Cancelar o download")).icon(IconName::X).on_click(press(cx, Act::Remove { id: id.clone() })),
         ];
+        menu.extend(self.link_menu(item, cx));
         let turn = match item.state {
             State::Going | State::Checking => IconButton::new(("pause", i), IconName::Pause, t!("Parar")).on_click(press(cx, Act::Pause { id: id.clone() })),
+            State::Queued => IconButton::new(("pause", i), IconName::Pause, t!("Tirar da fila")).on_click(press(cx, Act::Pause { id: id.clone() })),
             _ => IconButton::new(("resume", i), IconName::Play, t!("Continuar")).on_click(press(cx, Act::Resume { id: id.clone() })),
         };
         let watch = (self.player && item.watch.is_some()).then(|| IconButton::new(("watch", i), IconName::Video, t!("Assistir enquanto baixa")).on_click(press(cx, Act::Watch { id })));
@@ -94,13 +96,16 @@ impl Downloads {
     fn ready(&self, i: usize, item: &Item, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = item.id.clone();
         let (show, open) = (Act::Show { id: id.clone() }, Act::Start { id: id.clone() });
-        let menu = vec![
+        let mut menu = vec![
             MenuItem::new(t!("Abrir")).icon(IconName::Play).disabled(item.missing).on_click(press(cx, open.clone())),
             MenuItem::new(t!("Mostrar na pasta")).icon(IconName::FolderOpen).disabled(item.missing).on_click(press(cx, show.clone())),
             MenuItem::new(t!("Tirar da lista")).icon(IconName::X).on_click(press(cx, Act::Remove { id: id.clone() })),
+        ];
+        menu.extend(self.ready_menu(item, cx));
+        menu.extend([
             MenuItem::separator(),
             MenuItem::new(t!("Mandar para a Lixeira")).icon(IconName::Trash).keys("Del").danger().disabled(item.missing).on_click(press(cx, Act::Erase { id: id.clone() })),
-        ];
+        ]);
         let sharing = item.state == State::Sharing;
         let missing = item.missing;
         let click = cx.weak_entity();
@@ -156,6 +161,7 @@ impl Downloads {
                 SettingRow::new(t!("Continuar com a janela fechada"), Switch::new("stay", t!("Continuar com a janela fechada"), !self.kept.quit).bare().on_change(pick(cx, |on| Act::Stay { on })))
                     .about(if HIDES { t!("O Downloads termina o que está baixando e depois fecha sozinho.") } else { t!("Fechar a janela só a minimiza. Feche de novo para parar os downloads e sair.") }).into_any_element(),
             ], cx))
+            .child(self.queue_prefs(cx))
             .child(self.categories(cx))
             .child(kit::setting_group(t!("Torrents"), [
                 SettingRow::new(t!("Enviar depois de pronto"), Select::new("share", t!("Enviar depois de pronto"), SHARES.map(|s| lang::say(s).to_owned()), Some(self.kept.sharing())).on_select(pick(cx, Act::Share)))
@@ -239,12 +245,20 @@ impl Render for Downloads {
             // It would also take off what is not shown.
             let clear = (!ready.is_empty() && among.is_none()).then(|| Button::new("clear", t!("Limpar a lista")).kind(ButtonKind::Ghost).on_click(press(cx, Act::Clear)));
             let count = if coming.is_empty() { String::new() } else { coming.len().to_string() };
+            let which = match self.after {
+                None => 0,
+                Some(system::after::After::Sleep) => 1,
+                Some(system::after::After::ShutDown) => 2,
+            };
+            let after = MenuButton::new("after", t!("Ao terminar"), [t!("Não fazer nada"), t!("Suspender o PC"), t!("Desligar o PC")].into_iter().enumerate()
+                .map(|(n, label)| MenuItem::new(label).checked(n == which).on_click(press(cx, Act::After(n)))).collect()).compact();
             v_flex().gap(space::MD)
+                .children(self.queue_banners(cx))
                 .children(choice)
                 .children(speed)
                 .children(reads)
                 .when(nothing, |d| d.child(div().h(px(320.)).child(empty_state(IconName::Download, t!("Nenhum download"), t!("Cole um endereço ou um link magnet acima, ou solte aqui um arquivo .torrent."), cx))))
-                .when(!coming.is_empty(), |d| d.child(v_flex().child(heading(t!("Baixando"), count, None, cx))
+                .when(!coming.is_empty(), |d| d.child(v_flex().child(row().child(div().flex_1().child(heading(t!("Baixando"), count, None, cx))).child(after))
                     .children(coming.iter().enumerate().map(|(i, item)| self.coming(i, item, cx).into_any_element()).collect::<Vec<_>>())))
                 .when(!ready.is_empty(), |d| d.child(v_flex().id("ready-list").child(heading(t!("Prontos"), about, clear, cx))
                     .children(ready.iter().enumerate().map(|(i, item)| self.ready(i, item, cx).into_any_element()).collect::<Vec<_>>())
