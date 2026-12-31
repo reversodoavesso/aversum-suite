@@ -24,9 +24,15 @@ impl Downloads {
         let into = choice.into.clone().unwrap_or_else(|| self.kept.place(&choice.sort));
         let rows = tree.rows();
         let tall = (rows.len() as f32).min(9.) * ROW;
+        let hashes = &choice.found.hashes;
+        let numbers = match (&hashes.version, &hashes.v2) {
+            (crate::swarm::Version::Hybrid, Some(v2)) => tf!("Híbrido (v1 e v2). Info hash v1 {}, v2 {v2}", hashes.v1),
+            _ => tf!("Versão 1. Info hash {}", hashes.v1),
+        };
         kit::card(cx)
             .child(typography::BODY.apply(div()).font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(tf!("Baixar {}?", choice.found.name)))
             .child(muted(words, cx))
+            .child(div().truncate().child(muted(numbers, cx)))
             .when(many > 1, |d| d
                 .child(Checkbox::new("all", t!("Todos os arquivos"), chosen == many).mixed(chosen > 0 && chosen < many).on_change(pick(cx, |on| Act::All { on })))
                 .child(uniform_list("files", rows.len(), cx.processor(move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
@@ -102,6 +108,7 @@ impl Downloads {
             MenuItem::new(t!("Tirar da lista")).icon(IconName::X).on_click(press(cx, Act::Remove { id: id.clone() })),
         ];
         menu.extend(self.ready_menu(item, cx));
+        menu.extend(self.torrent_menu(item, cx));
         menu.extend([
             MenuItem::separator(),
             MenuItem::new(t!("Mandar para a Lixeira")).icon(IconName::Trash).keys("Del").danger().disabled(item.missing).on_click(press(cx, Act::Erase { id: id.clone() })),
@@ -162,6 +169,7 @@ impl Downloads {
                     .about(if HIDES { t!("O Downloads termina o que está baixando e depois fecha sozinho.") } else { t!("Fechar a janela só a minimiza. Feche de novo para parar os downloads e sair.") }).into_any_element(),
             ], cx))
             .child(self.queue_prefs(cx))
+            .child(self.swarm_prefs(cx))
             .child(self.categories(cx))
             .child(kit::setting_group(t!("Torrents"), [
                 SettingRow::new(t!("Enviar depois de pronto"), Select::new("share", t!("Enviar depois de pronto"), SHARES.map(|s| lang::say(s).to_owned()), Some(self.kept.sharing())).on_select(pick(cx, Act::Share)))
@@ -278,6 +286,7 @@ impl Render for Downloads {
                 .child(div().flex_1().child(text_input(&self.field, cx)))
                 .child(div().w(px(210.)).child(Select::new("next", t!("Categoria"), sorts, Some(next)).on_select(pick(cx, Act::Next))))
                 .child(Button::new("add", t!("Baixar")).kind(ButtonKind::Primary).disabled(!typed).on_click(cx.listener(|this, _, window, cx| this.from_field(window, cx))))
+                .children(self.ytdlp().filter(|_| typed).map(|_| Button::new("grab", t!("Vídeo da página")).icon(IconName::Video).on_click(press(cx, Act::Grab))))
                 .child(IconButton::new("open", IconName::FolderOpen, t!("Abrir um arquivo .torrent")).on_click(press(cx, Act::Open))))
             .children((there.len() > 1).then(|| h_flex().child(div().w(px(210.)).child(Select::new("among", t!("Mostrar"), std::iter::once(t!("Todas as categorias").to_owned()).chain(there.iter().map(|s| s.1.clone())), Some(among.map_or(0, |n| n + 1))).on_select(pick(cx, Act::Among))))))
             .child(ScrollArea::new("page", body))

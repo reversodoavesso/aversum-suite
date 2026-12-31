@@ -493,7 +493,9 @@ pub fn probe_trackers(trackers: &[String], timeout_ms: u64, alone: bool) -> Vec<
 
 /// Those that may be asked. With `look` the names are looked up.
 fn good(all: Vec<String>, look: bool) -> Vec<String> {
-    let all: Vec<_> = all.into_iter().take(MOST).collect();
+    // Behind a proxy only what goes through it is asked: UDP would go around it.
+    let proxied = crate::swarm::get().proxy.is_some();
+    let all: Vec<_> = all.into_iter().filter(|t| !proxied || crate::swarm::through_proxy(t)).take(MOST).collect();
     let may: Vec<bool> = std::thread::scope(|s| {
         let asked: Vec<_> = all.iter().map(|t| s.spawn(move || may(t, look))).collect();
         asked.into_iter().map(|a| a.join().unwrap_or(false)).collect()

@@ -44,6 +44,9 @@ pub struct Kept {
     pub hash: String,
     /// Bytes a second for this one alone. 0 is only the limit of all.
     pub limit: u64,
+    /// Of a video of HLS: the pieces that are whole, and the bytes they take.
+    pub segment: usize,
+    pub mark: u64,
     /// It waits for its turn, or goes now. False is stopped by the user.
     pub queued: bool,
     /// Its place in the queue: the lower goes first.
@@ -148,11 +151,11 @@ pub fn free(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf
     std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{stem} ({n}){end}"))).map(|n| folder.join(n)).find(|p| !taken(p)).expect("the numbers do not end")
 }
 
-fn part_of(path: &Path) -> PathBuf {
+pub(crate) fn part_of(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.{PART}", path.display()))
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
@@ -174,7 +177,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// How a try ended badly.
 #[derive(Debug)]
-enum Fail {
+pub(crate) enum Fail {
     /// Trying again does not help.
     Final(String),
     /// It may pass: the network or the server. With the wait the server asked for.
@@ -209,7 +212,7 @@ fn passing(status: u16) -> bool {
 }
 
 /// What the server answered, as a failure.
-fn refused(answer: &ureq::http::Response<ureq::Body>) -> Fail {
+pub(crate) fn refused(answer: &ureq::http::Response<ureq::Body>) -> Fail {
     let status = answer.status().as_u16();
     match status {
         404 | 410 => Fail::Final(t!("O arquivo não existe mais neste endereço.").into()),
@@ -289,7 +292,7 @@ pub fn fetch(folder: &Path, limit: impl Fn() -> u64 + Sync, run: &Run) {
     }
 }
 
-type Limit<'a> = &'a (dyn Fn() -> u64 + Sync);
+pub(crate) type Limit<'a> = &'a (dyn Fn() -> u64 + Sync);
 
 fn header(answer: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String> {
     answer.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned)
@@ -317,6 +320,9 @@ fn take(folder: &Path, limit: Limit, run: &Run, split_from: u64, steal: u64) -> 
         if e.kind() != std::io::ErrorKind::NotFound || made.is_err() {
             return Err(Fail::Final(t!("A pasta deste download não está acessível. Ligue o disco e continue.").into()));
         }
+    }
+    if crate::hls::is(&kept.url) {
+        return crate::hls::take(folder, limit, run);
     }
     if !kept.parts.is_empty() {
         let there = fs::metadata(&kept.path).is_ok_and(|m| m.len() == kept.total);
@@ -456,7 +462,7 @@ pub fn hash_file(path: &Path, kind: Kind, stop: &AtomicBool) -> std::io::Result<
     Ok(format!("{}:{hex}", kind.name()))
 }
 
-fn tell(run: &Run, kept: &Kept) {
+pub(crate) fn tell(run: &Run, kept: &Kept) {
     if let Ok(mut now) = run.now.lock() {
         now.0 = kept.clone();
     }
@@ -464,7 +470,7 @@ fn tell(run: &Run, kept: &Kept) {
 
 
 /// Give the file its final name, once its hash is the one it should have.
-fn finish(folder: &Path, run: &Run) -> Result<(), Fail> {
+pub(crate) fn finish(folder: &Path, run: &Run) -> Result<(), Fail> {
     if run.stop.load(Relaxed) {
         return Ok(());
     }
@@ -630,7 +636,7 @@ fn slow(n: usize, most: u64, ways: usize, started: std::time::Instant) {
     }
 }
 
-fn copy(mut from: impl Read, to: &mut File, limit: Limit, run: &Run) -> Result<(), Fail> {
+pub(crate) fn copy(mut from: impl Read, to: &mut File, limit: Limit, run: &Run) -> Result<(), Fail> {
     let mut buffer = vec![0u8; 64 * 1024];
     while !run.stop.load(Relaxed) {
         let started = std::time::Instant::now();

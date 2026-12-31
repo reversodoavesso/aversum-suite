@@ -6,6 +6,7 @@ extern crate lang;
 
 mod feed;
 mod find;
+mod hls;
 mod link;
 mod meta;
 mod metalink;
@@ -21,12 +22,14 @@ mod sort;
 mod sources;
 mod stream;
 mod subs;
+mod swarm;
 mod torrent;
 mod trackers;
 mod tracking;
 mod tree;
 mod view;
 mod webseed;
+mod ytdlp;
 
 use std::{collections::{BTreeMap, HashMap, VecDeque}, ffi::OsString, fs, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}}, time::Duration};
 
@@ -215,6 +218,18 @@ acts! {
     HashClose,
     /// Microsoft Defender looks at it.
     Scan { id: String },
+    /// For how long a torrent is sent on: one of [`swarm::SEEDS`].
+    SeedRule { id: String, which: usize },
+    CopyHash { id: String },
+    ProxySave,
+    ProxyOff,
+    DeviceSave,
+    BlocklistImport,
+    BlocklistOff,
+    YtdlpChoose,
+    YtdlpForget,
+    /// The address in the field, through yt-dlp.
+    Grab,
 }
 
 fn default_true() -> bool {
@@ -374,6 +389,8 @@ struct Torrent {
     /// Bytes sent before this start of the program.
     sent: u64,
     sort: String,
+    /// For how long it is sent on: one of [`swarm::SEEDS`], 0 as the preferences say.
+    seed: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -404,6 +421,13 @@ struct Kept {
     watch: PathBuf,
     /// Links that are copied are offered. Off unless the user turns it on.
     clipboard: bool,
+    /// The SOCKS5 proxy of the torrents, and the network device they are bound to. Empty is none.
+    proxy: String,
+    device: String,
+    /// The imported blocklist is used.
+    blocklist: bool,
+    /// Where yt-dlp is, when the user said. Empty looks on the PATH.
+    ytdlp: PathBuf,
     sorts: sort::Sorts,
     links: Vec<link::Kept>,
     torrents: BTreeMap<String, Torrent>,
@@ -611,6 +635,10 @@ pub struct Downloads {
     check: Option<queue::Check>,
     /// Whether there is an antivirus to ask.
     antivirus: bool,
+    /// Videos that come through yt-dlp, while the program runs.
+    grabs: Vec<(u64, Arc<std::sync::Mutex<ytdlp::Grab>>)>,
+    proxy_field: Entity<InputState>,
+    device_field: Entity<InputState>,
 }
 
 impl EventEmitter<Note> for Downloads {}
@@ -860,6 +888,7 @@ impl Downloads {
             return;
         }
         let mut items = self.gather_links(cx);
+        items.extend(self.grab_items());
         self.asking = true;
         let round = self.round;
         let engines = [self.engine.clone(), self.give.engine.clone()];
@@ -886,7 +915,8 @@ impl Downloads {
                         engine.end(&i.id);
                         ended.push((i.id.clone(), i.name.clone(), i.ended));
                     }
-                    if i.state == State::Sharing && sent_enough(sharing, i) && let Err(e) = engine.pause(&i.id, true) {
+                    let enough = crate::swarm::sent_enough(k.seed, i.sent, i.total, i.ended, now_ms()).unwrap_or_else(|| sent_enough(sharing, i));
+                    if i.state == State::Sharing && enough && let Err(e) = engine.pause(&i.id, true) {
                         eprintln!("{} is still shared: {e}", i.name);
                     }
                 }
@@ -961,6 +991,16 @@ impl Downloads {
     }
 
     fn remove(&mut self, id: &str, files: bool, cx: &mut Context<Self>) -> Outcome {
+        if let Some(n) = ytdlp::grab_id(id) {
+            let path = self.items.iter().find(|i| i.id == id && i.state == State::Whole).map(|i| i.path.clone()).filter(|_| files);
+            self.grab_act(n, &Act::Remove { id: id.to_owned() }, cx)?;
+            if let Some(path) = path {
+                job(cx, move || to_bin(path), |_, gone, cx| if let Err(why) = gone {
+                    cx.emit(Note::Refused(Refusal::Failed(why)));
+                });
+            }
+            return done();
+        }
         if is_mine(id) {
             if files {
                 return failed(t!("Estes arquivos são seus e não vieram de um download. Aqui só dá para parar de compartilhar."));
@@ -1189,7 +1229,8 @@ impl Part for Downloads {
             "group", "expand", "details", "metadata", "catalog-add", "trackers-list", "trackers-probe", "trackers-drop-dead", "trackers-policy", "trackers-target", "trackers-find", "trackers-apply",
             "subscribe", "rule-new", "rule-edit", "rule-close", "rule-save", "rule-forget", "rule-on", "rule-run", "rule-res", "rule-feed", "rule-auto", "rule-preview", "notice-get", "notice-read", "notice-clear",
             "at-once", "queue-first", "queue-last", "link-limit", "hours-on", "hours-from", "hours-to", "slow-on", "slow-from", "slow-to", "slow-limit", "after", "after-cancel", "after-now",
-            "watch-folder", "watch-off", "clipboard", "clip-take", "clip-drop", "hash", "hash-check", "hash-copy", "hash-close", "scan"])
+            "watch-folder", "watch-off", "clipboard", "clip-take", "clip-drop", "hash", "hash-check", "hash-copy", "hash-close", "scan",
+            "seed-rule", "copy-hash", "proxy-save", "proxy-off", "device-save", "blocklist-import", "blocklist-off", "ytdlp-choose", "ytdlp-forget", "grab"])
         .commands(&[
             Command::read("list", "Lists the downloads, with how far each one is"),
             Command::reaches("add", "Downloads an address, or reads a magnet link or a .torrent file so that the user chooses its files", m!("O endereço será acessado e o arquivo dele baixado.")).with(r#"{"address":"https://example.com/file.zip"}"#),
@@ -1212,6 +1253,9 @@ impl Part for Downloads {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kept: Kept = suite::kept(KEPT);
+        let proxy_field = text_field(t!("socks5://endereço:porta"), window, cx);
+        let device_field = text_field(t!("wg0"), window, cx);
+        device_field.update(cx, |f, cx| f.set_value(kept.device.clone(), window, cx));
         let field = text_field(t!("Endereço, link magnet ou arquivo .torrent"), window, cx);
         cx.subscribe_in(&field, window, |this, _, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { .. } => this.from_field(window, cx),
@@ -1264,7 +1308,10 @@ impl Part for Downloads {
             speeds: VecDeque::new(), free: None, picked: None, next: None, among: None, sort_name, prefs: false, saved: std::time::Instant::now(), hidden: false, minimized: false, player: false, nearby: seek::near().is_some(), front: true, words, players: Vec::new(),
             subs, rule: None, running: Default::default(), subs_looked: 0,
             after: None, ending: None, armed: false, seconds: 0, scanning: false, copied: None, copied_mark: 0, check: None, antivirus: system::scan::offered(),
+            grabs: Vec::new(), proxy_field, device_field,
         };
+        // Read once: what changes in the preferences counts from the next start.
+        swarm::set(this.net());
         let halves: Vec<_> = this.kept.links.iter().filter(|l| !l.whole).cloned().collect();
         job(cx, move || halves.into_iter().map(|l| (l.id, l.had())).collect::<HashMap<_, _>>(), |this, had, cx| {
             this.had = had.into_iter().chain(this.had.drain()).collect();
@@ -1504,6 +1551,9 @@ impl Part for Downloads {
             Act::AtOnce(_) | Act::QueueFirst { .. } | Act::QueueLast { .. } | Act::LinkLimit { .. } | Act::HoursOn { .. } | Act::HoursFrom(_) | Act::HoursTo(_) | Act::SlowOn { .. } | Act::SlowFrom(_)
                 | Act::SlowTo(_) | Act::SlowLimit(_) | Act::After(_) | Act::AfterCancel | Act::AfterNow | Act::WatchFolder | Act::WatchOff | Act::Clipboard { .. } | Act::ClipTake | Act::ClipDrop
                 | Act::Hash { .. } | Act::HashCheck | Act::HashCopy | Act::HashClose | Act::Scan { .. } => return self.queue_act(act, window, cx),
+            Act::SeedRule { .. } | Act::CopyHash { .. } | Act::ProxySave | Act::ProxyOff | Act::DeviceSave | Act::BlocklistImport | Act::BlocklistOff | Act::YtdlpChoose | Act::YtdlpForget | Act::Grab => {
+                return self.swarm_act(act, window, cx);
+            }
             Act::Metadata { on } => {
                 self.kept.metadata = on;
                 self.seek.details = None;
@@ -1572,6 +1622,7 @@ impl Part for Downloads {
                 self.sort_name.update(cx, |f, cx| f.set_value("", window, cx));
                 self.keep();
             }
+            Act::Pause { ref id } | Act::Resume { ref id } if ytdlp::grab_id(id).is_some() => return self.grab_act(ytdlp::grab_id(id).unwrap_or_default(), &act, cx),
             Act::Pause { id } => match link_id(&id) {
                 Some(l) => {
                     if let Some(run) = self.runs.get(&l) {

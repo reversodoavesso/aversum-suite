@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use librqbit::{Api, ByteBufOwned, ValidatedTorrentMetaV1Info, AddTorrent, AddTorrentOptions, AddTorrentResponse, ListenerOptions, ManagedTorrent, storage::StorageFactoryExt, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState, api::TorrentIdOrHash, limits::LimitsConfig};
+use librqbit::{ConnectionOptions, Api, ByteBufOwned, ValidatedTorrentMetaV1Info, AddTorrent, AddTorrentOptions, AddTorrentResponse, ListenerOptions, ManagedTorrent, storage::StorageFactoryExt, Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState, api::TorrentIdOrHash, limits::LimitsConfig};
 
 use crate::{Item, Shape, State, saved, share::{Careful, Place}, stream::Door, trackers, webseed::{self, Sender}};
 
@@ -31,6 +31,16 @@ pub struct Found {
     web: Option<Arc<webseed::Torrent>>,
     bytes: Vec<u8>,
     peers: Vec<std::net::SocketAddr>,
+    pub hashes: Hashes,
+}
+
+/// The numbers a torrent is known by.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hashes {
+    pub version: crate::swarm::Version,
+    pub v1: String,
+    /// Of a hybrid torrent.
+    pub v2: Option<String>,
 }
 
 /// Where a torrent is read from.
@@ -85,6 +95,12 @@ fn one_folder(name: &str) -> bool {
     !name.contains('\\') && matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
 }
 
+/// The trackers that the engine may ask: behind a proxy, only those that go through it.
+fn reachable(trackers: &[String]) -> Vec<String> {
+    let proxied = crate::swarm::get().proxy.is_some();
+    trackers.iter().filter(|t| !proxied || crate::swarm::through_proxy(t)).cloned().collect()
+}
+
 fn limits(down: u64) -> Option<NonZeroU32> {
     NonZeroU32::new(u32::try_from(down).unwrap_or(u32::MAX))
 }
@@ -93,7 +109,8 @@ impl Engine {
     /// With `alone`, nobody is looked for: a test neither uses nor touches the network. `over` are those that ended, whose files are now
     /// the user's and are only read.
     pub fn start(state: PathBuf, folder: PathBuf, down: u64, alone: bool, work: Work, over: &HashSet<String>) -> Result<Self, String> {
-        let web = (work == Work::Take && !alone).then(webseed::web).and_then(|fetch| Sender::open(fetch).inspect_err(|e| eprintln!("nothing comes from the web: {e}")).ok());
+        // What comes from the web would not go through the proxy.
+        let web = (work == Work::Take && !alone && crate::swarm::get().proxy.is_none()).then(webseed::web).and_then(|fetch| Sender::open(fetch).inspect_err(|e| eprintln!("nothing comes from the web: {e}")).ok());
         Self::begin(state, folder, down, alone, work, over, web)
     }
 
@@ -138,6 +155,17 @@ impl Engine {
         if alone {
             options.dht = None;
         }
+        let net = crate::swarm::get();
+        if let Some(proxy) = net.proxy.filter(|_| !alone) {
+            // Fail closed: what cannot go through the proxy is off, and a proxy that does not answer stops the torrents.
+            options.connect = Some(ConnectionOptions { proxy_url: Some(proxy), ..Default::default() });
+            options.dht = None;
+            options.listen = None;
+        }
+        options.bind_device_name = net.device.filter(|_| crate::swarm::DEVICES && !alone);
+        if let Some(list) = net.blocklist.filter(|p| p.is_file()) {
+            options.blocklist_url = url::Url::from_file_path(&list).ok().map(String::from);
+        }
         let session = rt.block_on(Session::new_with_opts(folder, options)).map_err(|e| format!("{e:#}"))?;
         let engine = Self { mine, alone, files, state, fresh: Mutex::default(), web, api: Api::new(session.clone(), None), session, door: OnceLock::new(), rt };
         let left = aside.into_iter().filter(|(id, t)| saved::torrent(&engine.state, &t.info_hash).map_err(Into::into).and_then(|b| engine.again(*id, t, b)).inspect_err(|e| eprintln!("t{id} does not go on from the web: {e:#}")).is_err()).collect();
@@ -168,7 +196,7 @@ impl Engine {
             paused: t.is_paused,
             only_files: t.only_files.clone(),
             output_folder: Some(t.output_folder.to_string_lossy().into_owned()),
-            trackers: Some(t.trackers.clone()),
+            trackers: Some(reachable(&t.trackers)),
             overwrite: true,
             preferred_id: Some(id),
             ..Default::default()
@@ -184,6 +212,15 @@ impl Engine {
     /// Read a magnet link or a torrent file, whose trackers may only be outside the user's network. Those of `more` are the user's own
     /// choice, for a magnet link. Blocks for as long as [`SEARCH`].
     pub fn look(&self, from: Given, more: &[String]) -> Result<Found, String> {
+        let only_v2 = t!("Este torrent é só da versão 2 do BitTorrent, que o motor de torrents ainda não baixa. Procure uma versão híbrida ou da versão 1.");
+        let v2 = match &from {
+            Given::Bytes(b) => crate::swarm::version(b).is_some_and(|v| v.0 == crate::swarm::Version::V2),
+            Given::Text(m) if m.starts_with("magnet:") => crate::swarm::magnet_version(m) == crate::swarm::Version::V2,
+            Given::Text(file) => std::fs::read(file).ok().and_then(|b| crate::swarm::version(&b)).is_some_and(|v| v.0 == crate::swarm::Version::V2),
+        };
+        if v2 {
+            return Err(only_v2.into());
+        }
         let add = match from {
             Given::Bytes(b) => AddTorrent::from_bytes(trackers::of_file(b, !self.alone).ok_or(t!("Este arquivo de torrent não pôde ser lido."))?),
             Given::Text(m) if m.starts_with("magnet:") => AddTorrent::from_url(crate::find::with_trackers(trackers::of_magnet(&m, !self.alone), more)),
@@ -206,7 +243,9 @@ impl Engine {
         let files = list.info.iter_file_details().map(|f| (f.filename.to_pathbuf().to_string_lossy().into_owned(), f.len)).collect::<Vec<_>>();
         let name = list.info.name().map(|n| n.into_owned()).filter(|n| !n.is_empty()).or_else(|| files.first().map(|f| f.0.clone())).unwrap_or_default();
         let web = from_the_web(&list.torrent_bytes, list.info_hash.0, &list.info);
-        Ok(Found { web, name, files, private: list.info.info().private, bytes: list.torrent_bytes.to_vec(), peers: list.seen_peers })
+        let (version, _, v2) = crate::swarm::version(&list.torrent_bytes).unwrap_or_default();
+        let hashes = Hashes { version, v1: list.info_hash.as_string(), v2 };
+        Ok(Found { web, name, files, private: list.info.info().private, bytes: list.torrent_bytes.to_vec(), peers: list.seen_peers, hashes })
     }
 
     fn id(&self, number: usize) -> String {
@@ -308,7 +347,7 @@ impl Engine {
             only_files: (chosen.len() < found.files.len()).then_some(chosen),
             output_folder: Some(into.to_string_lossy().into_owned()),
             initial_peers: Some(peers).filter(|p| !p.is_empty()),
-            trackers: (!found.private && !trackers.is_empty()).then(|| trackers.to_vec()),
+            trackers: (!found.private && !trackers.is_empty()).then(|| reachable(trackers)),
             ..Default::default()
         };
         match self.rt.block_on(self.session.add_torrent(AddTorrent::from_bytes(found.bytes), Some(options))) {

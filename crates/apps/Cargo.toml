@@ -170,6 +170,7 @@ rf-nearby.workspace = true
 rf-player.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 suite = { path = "../suite" }
 system.workspace = true
