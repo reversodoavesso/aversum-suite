@@ -227,64 +227,6 @@ fn value_of<'a>(b: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_proxy_is_read_and_its_password_hidden() {
-        assert_eq!(proxy_said(" socks5://a:b@127.0.0.1:9050 ").unwrap(), "socks5://a:b@127.0.0.1:9050");
-        assert_eq!(proxy_said("socks5h://proxy.example:1080").unwrap(), "socks5://proxy.example:1080");
-        for bad in ["http://a.example:8080", "socks5://a.example", "proxy", "socks4://a:1"] {
-            assert!(proxy_said(bad).is_err(), "{bad}");
-        }
-        assert_eq!(proxy_shown("socks5://eu:segredo@a.example:1080"), "socks5://eu:%E2%80%A2%E2%80%A2%E2%80%A2@a.example:1080");
-        assert!(!proxy_shown("socks5://eu:segredo@a.example:1080").contains("segredo"));
-        assert!(through_proxy("https://t.example/announce") && !through_proxy("udp://t.example:1/announce") && !through_proxy("wss://t.example"));
-    }
-
-    #[test]
-    fn a_blocklist_of_any_form_is_read() {
-        let text = "# comentário\nRede ruim:1.2.3.0-1.2.3.255\n10.0.0.0/8\n5.6.7.8 - 5.6.7.9\n2001:db8::/32\nnada\n9.9.9.9-1.1.1.1\n";
-        let (out, count) = blocklist(text);
-        assert_eq!(count, 4);
-        assert_eq!(out.lines().collect::<Vec<_>>(), [
-            "imported:1.2.3.0-1.2.3.255", "imported:10.0.0.0-10.255.255.255", "imported:5.6.7.8-5.6.7.9", "imported:2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
-        ]);
-    }
-
-    #[test]
-    fn each_torrent_may_be_sent_on_by_its_own_rule() {
-        let hour = 3_600_000;
-        assert_eq!(sent_enough(0, 0, 10, 0, 0), None);
-        assert_eq!(sent_enough(1, 0, 10, 0, 0), Some(true));
-        assert_eq!((sent_enough(2, 9, 10, 0, 0), sent_enough(2, 10, 10, 0, 0)), (Some(false), Some(true)));
-        assert_eq!((sent_enough(3, 19, 10, 0, 0), sent_enough(3, 20, 10, 0, 0)), (Some(false), Some(true)));
-        assert_eq!((sent_enough(4, 0, 10, hour, 2 * hour - 1), sent_enough(4, 0, 10, hour, 2 * hour)), (Some(false), Some(true)));
-        assert_eq!(sent_enough(5, 0, 10, 0, 100 * hour), Some(false), "it is not known when it ended");
-        assert_eq!(sent_enough(6, 99, 1, 1, 100 * hour), Some(false));
-    }
-
-    #[test]
-    fn the_version_of_a_torrent_is_known() {
-        let v1 = b"d8:announce3:abc4:infod6:lengthi3e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
-        let (kind, sha1, sha256) = version(v1).unwrap();
-        assert_eq!((kind, sha256), (Version::V1, None));
-        let at = v1.windows(6).position(|w| w == b"4:info").unwrap() + 6;
-        let info = &v1[at..v1.len() - 1];
-        assert_eq!(sha1.unwrap(), sha1_of(info).iter().map(|b| format!("{b:02x}")).collect::<String>());
-        let v2 = b"d4:infod9:file treed1:ad0:d6:lengthi3e11:pieces root32:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbeee12:meta versioni2e4:name1:a12:piece lengthi16384eee";
-        assert_eq!(version(v2).unwrap().0, Version::V2);
-        let both = b"d4:infod9:file treed1:ad0:d6:lengthi3e11:pieces root32:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbeee6:lengthi3e12:meta versioni2e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
-        let (kind, sha1, sha256) = version(both).unwrap();
-        assert!(kind == Version::Hybrid && sha1.is_some() && sha256.unwrap().len() == 64);
-        assert!(version(b"nada").is_none());
-        assert_eq!(magnet_version("magnet:?xt=urn:btmh:1220abcd"), Version::V2);
-        assert_eq!(magnet_version("magnet:?xt=urn:btih:00&xt=urn:btmh:1220ab"), Version::Hybrid);
-        assert_eq!(magnet_version("magnet:?xt=urn:btih:00"), Version::V1);
-    }
-}
-
 /// The part of the window about how the torrents meet others, and the videos of yt-dlp.
 mod window {
     use gpui::{AnyElement, ClipboardItem, PathPromptOptions};
@@ -451,5 +393,63 @@ mod window {
                 .about(about).into_any_element());
             kit::setting_group(t!("Rede"), rows, cx).into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proxy_is_read_and_its_password_hidden() {
+        assert_eq!(proxy_said(" socks5://a:b@127.0.0.1:9050 ").unwrap(), "socks5://a:b@127.0.0.1:9050");
+        assert_eq!(proxy_said("socks5h://proxy.example:1080").unwrap(), "socks5://proxy.example:1080");
+        for bad in ["http://a.example:8080", "socks5://a.example", "proxy", "socks4://a:1"] {
+            assert!(proxy_said(bad).is_err(), "{bad}");
+        }
+        assert_eq!(proxy_shown("socks5://eu:segredo@a.example:1080"), "socks5://eu:%E2%80%A2%E2%80%A2%E2%80%A2@a.example:1080");
+        assert!(!proxy_shown("socks5://eu:segredo@a.example:1080").contains("segredo"));
+        assert!(through_proxy("https://t.example/announce") && !through_proxy("udp://t.example:1/announce") && !through_proxy("wss://t.example"));
+    }
+
+    #[test]
+    fn a_blocklist_of_any_form_is_read() {
+        let text = "# comentário\nRede ruim:1.2.3.0-1.2.3.255\n10.0.0.0/8\n5.6.7.8 - 5.6.7.9\n2001:db8::/32\nnada\n9.9.9.9-1.1.1.1\n";
+        let (out, count) = blocklist(text);
+        assert_eq!(count, 4);
+        assert_eq!(out.lines().collect::<Vec<_>>(), [
+            "imported:1.2.3.0-1.2.3.255", "imported:10.0.0.0-10.255.255.255", "imported:5.6.7.8-5.6.7.9", "imported:2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+        ]);
+    }
+
+    #[test]
+    fn each_torrent_may_be_sent_on_by_its_own_rule() {
+        let hour = 3_600_000;
+        assert_eq!(sent_enough(0, 0, 10, 0, 0), None);
+        assert_eq!(sent_enough(1, 0, 10, 0, 0), Some(true));
+        assert_eq!((sent_enough(2, 9, 10, 0, 0), sent_enough(2, 10, 10, 0, 0)), (Some(false), Some(true)));
+        assert_eq!((sent_enough(3, 19, 10, 0, 0), sent_enough(3, 20, 10, 0, 0)), (Some(false), Some(true)));
+        assert_eq!((sent_enough(4, 0, 10, hour, 2 * hour - 1), sent_enough(4, 0, 10, hour, 2 * hour)), (Some(false), Some(true)));
+        assert_eq!(sent_enough(5, 0, 10, 0, 100 * hour), Some(false), "it is not known when it ended");
+        assert_eq!(sent_enough(6, 99, 1, 1, 100 * hour), Some(false));
+    }
+
+    #[test]
+    fn the_version_of_a_torrent_is_known() {
+        let v1 = b"d8:announce3:abc4:infod6:lengthi3e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+        let (kind, sha1, sha256) = version(v1).unwrap();
+        assert_eq!((kind, sha256), (Version::V1, None));
+        let at = v1.windows(6).position(|w| w == b"4:info").unwrap() + 6;
+        let info = &v1[at..v1.len() - 1];
+        assert_eq!(sha1.unwrap(), sha1_of(info).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let v2 = b"d4:infod9:file treed1:ad0:d6:lengthi3e11:pieces root32:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbeee12:meta versioni2e4:name1:a12:piece lengthi16384eee";
+        assert_eq!(version(v2).unwrap().0, Version::V2);
+        let both = b"d4:infod9:file treed1:ad0:d6:lengthi3e11:pieces root32:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbeee6:lengthi3e12:meta versioni2e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaaee";
+        let (kind, sha1, sha256) = version(both).unwrap();
+        assert!(kind == Version::Hybrid && sha1.is_some() && sha256.unwrap().len() == 64);
+        assert!(version(b"nada").is_none());
+        assert_eq!(magnet_version("magnet:?xt=urn:btmh:1220abcd"), Version::V2);
+        assert_eq!(magnet_version("magnet:?xt=urn:btih:00&xt=urn:btmh:1220ab"), Version::Hybrid);
+        assert_eq!(magnet_version("magnet:?xt=urn:btih:00"), Version::V1);
     }
 }

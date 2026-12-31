@@ -220,7 +220,7 @@ impl Render for Downloads {
             n => format!("{} ({n})", t!("Assinaturas")),
         };
         let tabs = kit::Tabs::new("tabs", if self.prefs { usize::MAX } else { self.tab })
-            .tab_with(IconName::Search, t!("Buscar")).tab_with(IconName::Download, count).tab_with(IconName::Share2, t!("Compartilhar")).tab_with(IconName::Globe, t!("Fontes")).tab_with(IconName::Rss, subs)
+            .tab_with(IconName::Search, t!("Buscar")).tab_with(IconName::Download, count).tab_with(IconName::Share2, t!("Compartilhar")).tab_with(IconName::Globe, t!("Fontes de busca")).tab_with(IconName::Rss, subs)
             .on_select(pick(cx, Act::Go));
         let prefs = if self.prefs { (IconName::ArrowLeft, t!("Voltar")) } else { (IconName::Settings, t!("Preferências")) };
         let window = column().id("drop-here").drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.hover))
