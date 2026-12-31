@@ -46,7 +46,7 @@ The [utilities plan](windows-utilities-roadmap.md) now implements scrolled captu
 - **Implemented (2026-12-30)** — `suite` and `parts` now include shortcut metadata (`Command::shortcut`), `--do` CLI parsing (`parse_cli_do`), and machine-readable JSON schemas (`Command::schema`, `Info::schema`, `--commands-json`). `terminal` gained Unix shell discovery (`shells.rs`) and `/proc/<pid>/stat` process walking (`running.rs`); `system::linux::film` stub was added.
 - **Proposed** — [kit steps 7–9](dev-kit.md#7-order) measure Direct3D 11, Direct3D 12 and Vulkan in the gallery, condition automatic selection on measured gains and investigate shared textures for glass and video. Baseline collected on this PC (NVIDIA GeForce RTX 4050 Laptop GPU, driver `32.0.16.1062`, ~4 GiB VRAM, `1920x1080 @ 165 Hz`). Implementation requires a custom `rf-gpui` fork.
 - **Verify** — native Linux build and X11/Wayland screenshots for Creative and `terminal` (see [systems.md](systems.md)).
-- **In progress** — local build maintenance includes a preview-first incremental cleanup script (`scripts/clean-incremental.ps1`, hardened on 2026-12-30 to check per-crate `s-*-*.lock` handles) and a post-commit hook. Hook activation is local to each checkout.
+- **In progress** — local build maintenance: `scripts/clean-target.ps1` (preview first, `-Apply` to delete) keeps the two newest build units (`target\fast\build\<crate>\<hash>`) and incremental caches of each target plus anything written in the last 24 hours, and does nothing while Cargo holds the profile's locks or a rustc session holds a cache. The post-commit hook runs it in the background. Hook activation is local to each checkout (copy `.githooks/post-commit` to `.git/hooks`). Its first run on 2026-12-30 took `target\fast` from 91.5 GB to 31.7 GB.
 
 ### Distribution
 
@@ -57,7 +57,7 @@ The [utilities plan](windows-utilities-roadmap.md) now implements scrolled captu
 
 2026-12-30, local changes over `b7c28fe`, Cargo 1.101.0 (`rustc 1.101.0`), Windows x86-64. This checkout is not a tagged release candidate.
 
-- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-clean-incremental.ps1` passed (exit 0; synthetic session pruning and exclusive Cargo/per-crate lock guards verified). Concurrent live builds remain untested.
+- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-clean-target.ps1` passed (exit 0; keep-newest-two per target, 24-hour window, Cargo and per-cache lock guards verified on a synthetic tree). Concurrent live builds remain untested.
 - `cargo run --profile fast -p rf-win --example shell_gaps_probe` passed (exit 0; `shell window exists: true`, `Explorer`, hide bit `Some(true)`, no-shell rename `546µs`, permanent delete `1.4473ms`, RecycleDelete safely refused, activation error `0x80073CF1` in `68.0525ms`).
 - `cargo test --profile fast -p rf-win --lib` passed **3,118 tests** (0 failed, 61 ignored).
 - `cargo test --profile fast -p apps --bin setup -- --test-threads=1` with fresh `SETUP_SANDBOX` and `SUITE_DATA_DIR` passed **20 tests** (0 failed, 1 ignored).
