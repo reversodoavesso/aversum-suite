@@ -7,7 +7,7 @@ use gpui::{AppContext, ClipboardItem};
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::{find::{Ask, Fault, Filter, Got, Hit, How, Kind, Order, Sessions}, sources::{Asks, Secrets, Source}, torrent::{Engine, Given, Work}};
+use crate::{find::{Ask, Fault, Filter, Got, Hit, How, Kind, Order, Sessions}, release::Group, sources::{Asks, Secrets, Source}, torrent::{Engine, Given, Work}, tracking::Tracking};
 
 /// The file of the sources.
 pub const KEPT: &str = "sources";
@@ -17,6 +17,7 @@ pub const SEARCH: usize = 0;
 pub const LIST: usize = 1;
 pub const SHARE: usize = 2;
 pub const SOURCES: usize = 3;
+pub const SUBS: usize = 4;
 
 /// What the engine that shares remembers.
 pub fn folder() -> PathBuf {
@@ -43,7 +44,16 @@ pub struct Edit {
 /// A page over the list of the sources.
 pub enum Pane {
     Source(Edit),
-    Trackers(Entity<InputState>),
+    Trackers(Box<Tracking>),
+}
+
+/// What a row of the results shows: a hit, and the group it leads or is in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    pub hit: usize,
+    pub group: usize,
+    /// It leads its group: the others are under it when it is open.
+    pub first: bool,
 }
 
 pub struct Seek {
@@ -59,6 +69,15 @@ pub struct Seek {
     places: HashMap<String, usize>,
     /// Places in `hits` of what passes the filter, in order.
     pub shown: Vec<usize>,
+    /// The same release in several sources, as one row.
+    pub grouped: bool,
+    pub groups: Vec<Group>,
+    pub rows: Vec<Shown>,
+    /// Groups opened, by their first hit.
+    pub open: HashSet<usize>,
+    /// What the open catalogs say of one hit: asked, and the answer once it came.
+    pub details: Option<(usize, Option<Result<Option<crate::meta::Meta>, String>>)>,
+    pub book: Arc<std::sync::OnceLock<crate::meta::Book>>,
     pub filter: Filter,
     /// Sources of this search that have not answered yet.
     pub left: usize,
@@ -105,7 +124,7 @@ impl Seek {
         }).detach();
         Self {
             kept: suite::kept(KEPT), defs: Vec::new(), sessions: Sessions::default(), asks: Vec::new(), loading: true, field, term: String::new(), hits: Vec::new(), places: HashMap::new(),
-            shown: Vec::new(), filter: Filter { alive: true, ..Filter::default() }, left: 0, asked: 0, faults: Vec::new(), faults_open: false, stop: Arc::default(), turn: 0, taking: HashSet::new(),
+            shown: Vec::new(), grouped: true, groups: Vec::new(), rows: Vec::new(), open: HashSet::new(), details: None, book: Arc::default(), filter: Filter { alive: true, ..Filter::default() }, left: 0, asked: 0, faults: Vec::new(), faults_open: false, stop: Arc::default(), turn: 0, taking: HashSet::new(),
             went: HashMap::new(), testing: HashSet::new(), pane: None,
         }
     }
@@ -123,8 +142,17 @@ impl Seek {
         self.asks = sources::all(&self.defs, &self.kept, &self.sessions);
     }
 
-    fn filter(&mut self) {
+    pub(crate) fn filter(&mut self) {
         self.shown = self.filter.of(&self.hits);
+        self.groups = crate::release::group(&self.hits, &self.shown);
+        self.rows = if self.grouped {
+            self.groups.iter().enumerate().flat_map(|(g, group)| {
+                let open = self.open.contains(&group.first);
+                group.members.iter().enumerate().filter(move |(n, _)| *n == 0 || open).map(move |(n, &hit)| Shown { hit, group: g, first: n == 0 })
+            }).collect()
+        } else {
+            self.shown.iter().map(|&hit| Shown { hit, group: usize::MAX, first: true }).collect()
+        };
     }
 
     /// Sources that found something, for the filter: id and name.
@@ -270,7 +298,14 @@ impl Downloads {
             self.tab = LIST;
             return self.add(&term, None, cx);
         }
-        let asks: Vec<Ask> = self.seek.on().cloned().collect();
+        // A feed is asked only for the kind the filter shows.
+        let cats = self.seek.filter.kind.map(find::cats_of).unwrap_or_default();
+        let asks: Vec<Ask> = self.seek.on().cloned().map(|mut a| {
+            if matches!(a.how, How::Feed) && a.source.feed_kind != "rss" {
+                a.cats = cats.clone();
+            }
+            a
+        }).collect();
         if asks.is_empty() {
             return failed(t!("Nenhuma fonte está ligada. Ligue uma na aba Fontes."));
         }
@@ -281,6 +316,10 @@ impl Downloads {
         s.hits.clear();
         s.places.clear();
         s.shown.clear();
+        s.rows.clear();
+        s.groups.clear();
+        s.open.clear();
+        s.details = None;
         s.faults.clear();
         s.taking.clear();
         s.filter.source = None;
@@ -337,8 +376,8 @@ impl Downloads {
                 this.seek.taking.remove(&at);
             }
             match got {
-                Ok(Got::Magnet(m)) => this.look(Wish { from: Given::Text(m), into: None, private, sort }, cx),
-                Ok(Got::File(b)) => this.look(Wish { from: Given::Bytes(b), into: None, private, sort }, cx),
+                Ok(Got::Magnet(m)) => this.look(Wish { from: Given::Text(m), into: None, private, sort, auto: false }, cx),
+                Ok(Got::File(b)) => this.look(Wish { from: Given::Bytes(b), into: None, private, sort, auto: false }, cx),
                 Err(why) => cx.emit(Note::Refused(Refusal::Failed(why.text()))),
             }
         });
@@ -350,12 +389,30 @@ impl Downloads {
             return;
         }
         self.seek.testing.extend(asks.iter().map(|a| a.source.id.clone()));
+        // What a Torznab feed can do is asked with its test.
+        let feeds: Vec<Ask> = asks.iter().filter(|a| matches!(a.how, How::Feed) && a.source.feed_kind != "rss").cloned().collect();
+        if !feeds.is_empty() {
+            job(cx, move || feeds.into_iter().filter_map(|a| Some((a.source.id.clone(), a.caps().ok()?))).collect::<Vec<_>>(), |this, all, _| {
+                for (id, caps) in all {
+                    if let Some(s) = this.seek.kept.sources.iter_mut().find(|s| s.id == id) {
+                        s.caps = Some(caps);
+                    }
+                }
+                this.seek.sort_out();
+                this.keep();
+            });
+        }
         let (to, mut heard) = mpsc::unbounded();
         find::start(asks, sources::TERM.into(), Arc::default(), to);
         cx.spawn(async move |this, cx| while let Some((id, found)) = heard.next().await {
             let _ = this.update(cx, |this, cx| {
                 this.seek.testing.remove(&id);
                 let captcha = matches!(found, Err(Fault::Captcha));
+                let checked = sources::Checked { at: now_ms(), found: found.as_ref().ok().map(Vec::len), fault: found.as_ref().err().map(Fault::text).unwrap_or_default() };
+                if let Some(ask) = this.seek.ask(&id).cloned() {
+                    this.seek.put(Source { checked: Some(checked), ..ask.source });
+                    this.keep();
+                }
                 this.seek.went.insert(id.clone(), found.map(|h| h.len()));
                 if captcha && matches!(&this.seek.pane, Some(Pane::Source(e)) if e.source.id == id) {
                     this.picture(cx);
@@ -487,6 +544,43 @@ impl Downloads {
                 self.seek.filter.alive = on;
                 self.seek.filter();
             }
+            Act::Group { on } => {
+                self.seek.grouped = on;
+                self.seek.filter();
+            }
+            Act::Expand { hit } => {
+                if !self.seek.open.remove(&hit) {
+                    self.seek.open.insert(hit);
+                }
+                self.seek.filter();
+            }
+            Act::Details { hit } => {
+                let Some(h) = self.seek.hits.get(hit).cloned() else { return done() };
+                if !self.kept.metadata {
+                    return failed(t!("Ligue os detalhes de catálogos abertos nas Preferências."));
+                }
+                if alone() {
+                    return failed(t!("Sem rede neste modo de teste."));
+                }
+                self.seek.details = Some((hit, None));
+                let book = self.seek.book.clone();
+                job(cx, move || {
+                    let book = book.get_or_init(|| crate::meta::Book::open(&apps::data_dir()));
+                    let catalog = crate::meta::Catalog::of(h.kind());
+                    book.look(&net::outside().0, catalog, catalog.host(), &h.title)
+                }, move |this, got, _| if this.seek.details.as_ref().is_some_and(|d| d.0 == hit) {
+                    this.seek.details = Some((hit, Some(got)));
+                });
+            }
+            Act::CatalogAdd { id } => if let Some(c) = sources::CATALOG.iter().find(|c| c.id == id) {
+                if self.seek.ask(&id).is_none() {
+                    self.seek.put(sources::listed(c));
+                    self.keep();
+                }
+                if let Some(ask) = self.seek.ask(&id).cloned() {
+                    self.test(vec![ask], cx);
+                }
+            },
             Act::Get { hit } => return self.get(hit, cx),
             Act::Page { hit } => if let Some(page) = self.seek.hits.get(hit).and_then(|h| h.page.as_deref()) {
                 cx.open_url(page);
@@ -563,7 +657,7 @@ impl Downloads {
             Act::NewFeed => {
                 let n = self.seek.kept.sources.iter().filter_map(|s| s.id.strip_prefix("feed-")?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
                 let source = Source { id: format!("feed-{n}"), feed: true, ..Source::default() };
-                let ask = Ask { source, how: How::Feed, name: String::new(), sessions: self.seek.sessions.clone() };
+                let ask = Ask { source, how: How::Feed, name: String::new(), sessions: self.seek.sessions.clone(), cats: Vec::new() };
                 self.edit(&ask, true, window, cx);
             }
             Act::Forget { id } => {
@@ -583,15 +677,14 @@ impl Downloads {
                 }
             }
             Act::OpenTrackers => {
-                let text = self.seek.kept.trackers.join("\n");
-                let field = cx.new(|cx| InputState::new(window, cx).placeholder("udp://").rows(12));
-                field.update(cx, |f, cx| f.set_value(text, window, cx));
-                self.seek.pane = Some(Pane::Trackers(field));
+                let tracking = Tracking::new(&self.seek.kept, window, cx);
+                self.seek.pane = Some(Pane::Trackers(Box::new(tracking)));
             }
-            Act::SaveTrackers => if let Some(Pane::Trackers(field)) = &self.seek.pane {
-                match sources::trackers(&field.read(cx).value()) {
+            Act::SaveTrackers => if let Some(Pane::Trackers(t)) = &self.seek.pane {
+                match sources::trackers(&t.field.read(cx).value()) {
                     Ok(all) => {
                         self.seek.kept.trackers = all;
+                        self.seek.kept.tracker_policy = t.policy;
                         self.seek.pane = None;
                         self.keep();
                     }
@@ -722,10 +815,11 @@ impl Downloads {
         done()
     }
 
-    pub(crate) fn sync_trackers_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Pane::Trackers(field)) = &self.seek.pane {
+    pub(crate) fn sync_trackers_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Pane::Trackers(t)) = &mut self.seek.pane {
             let text = self.seek.kept.trackers.join("\n");
-            field.update(cx, |f, cx| f.set_value(text, window, cx));
+            t.field.update(cx, |f, cx| f.set_value(text, window, cx));
+            t.policy = self.seek.kept.tracker_policy;
         }
     }
 

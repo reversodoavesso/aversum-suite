@@ -67,6 +67,21 @@ pub struct Source {
     pub secrets: Secrets,
     /// The sites the user typed the login for. Another definition with the same id does not get it.
     pub hosts: Vec<String>,
+    /// How the last test went.
+    pub checked: Option<Checked>,
+    /// What a Torznab feed said it can do, when it was tested.
+    pub caps: Option<crate::feed::Caps>,
+}
+
+/// The last test of a source.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Checked {
+    /// Milliseconds since 1970.
+    pub at: i64,
+    /// How many it found, or why it did not answer.
+    pub found: Option<usize>,
+    pub fault: String,
 }
 
 fn site_of(address: &str) -> Option<String> {
@@ -171,6 +186,32 @@ impl Default for Kept {
             tracker_policy: TrackerPolicy::default(),
         }
     }
+}
+
+/// A feed of the catalog: sources of what may be shared freely, that we looked at and that the user may turn on. None is asked until then.
+#[derive(Clone, Copy, Debug)]
+pub struct Listed {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    pub about: &'static str,
+}
+
+
+pub const CATALOG: [Listed; 3] = [
+    Listed { id: "catalog-academic-cs", name: "Academic Torrents: Computer Science", url: "https://academictorrents.com/collection/computer-science.xml", about: m!("Conjuntos de dados e artigos de pesquisa em computação, compartilhados por universidades.") },
+    Listed { id: "catalog-academic-mvl", name: "Academic Torrents: MVL Datasets", url: "https://academictorrents.com/collection/mvl-datasets.xml", about: m!("Conjuntos de dados de visão computacional para pesquisa.") },
+    Listed { id: "catalog-academic-misc", name: "Academic Torrents: Misc", url: "https://academictorrents.com/collection/misc.xml", about: m!("Outros materiais acadêmicos de livre distribuição.") },
+];
+
+/// Whether a source comes with the program, and is not one the user added.
+pub fn verified(id: &str) -> bool {
+    is_ours(id) || CATALOG.iter().any(|c| c.id == id)
+}
+
+/// The source of a feed of the catalog, on.
+pub fn listed(c: &Listed) -> Source {
+    Source { id: c.id.into(), name: c.name.into(), feed: true, feed_kind: "rss".into(), address: c.url.into(), ..Source::default() }
 }
 
 /// Redacts credentials or secret query parameters from a URL before exposing it in UI, MCP, or logs.
@@ -398,9 +439,9 @@ pub fn all(defs: &[Arc<CompiledDefinition>], kept: &Kept, sessions: &Sessions) -
         if !source.address.is_empty() {
             source.address = current_link(&source.address, &def.links, &def.legacy_links).to_owned();
         }
-        Ask { source: source.careful(def), how: How::Site(d.clone()), name: def.name.clone(), sessions: sessions.clone() }
+        Ask { source: source.careful(def), how: How::Site(d.clone()), name: def.name.clone(), sessions: sessions.clone(), cats: Vec::new() }
     });
-    let feeds = kept.sources.iter().filter(|s| s.feed).map(|s| Ask { source: s.clone(), how: How::Feed, name: s.name.clone(), sessions: sessions.clone() });
+    let feeds = kept.sources.iter().filter(|s| s.feed).map(|s| Ask { source: s.clone(), how: How::Feed, name: s.name.clone(), sessions: sessions.clone(), cats: Vec::new() });
     sites.chain(feeds).collect()
 }
 

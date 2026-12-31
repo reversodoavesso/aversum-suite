@@ -7,16 +7,21 @@ extern crate lang;
 mod feed;
 mod find;
 mod link;
+mod meta;
 mod net;
 mod panes;
+mod release;
+mod rules;
 mod saved;
 mod seek;
 mod share;
 mod sort;
 mod sources;
 mod stream;
+mod subs;
 mod torrent;
 mod trackers;
+mod tracking;
 mod tree;
 mod view;
 mod webseed;
@@ -146,6 +151,40 @@ acts! {
     SaveFile { id: String },
     Near { id: String },
     Accept { on: bool },
+    /// The same release in several sources as one row, and one such row opened.
+    Group { on: bool },
+    Expand { hit: usize },
+    /// What the open catalogs know of something that was found.
+    Details { hit: usize },
+    Metadata { on: bool },
+    /// A feed of the catalog, by its id.
+    CatalogAdd { id: String },
+    /// The page of the trackers: a public list fetched, a test, the policy, and the trackers of one torrent.
+    TrackersList(usize),
+    TrackersProbe,
+    TrackersDropDead,
+    TrackersPolicy(usize),
+    /// 0 is a magnet link, then the torrents of the list.
+    TrackersTarget(usize),
+    TrackersFind,
+    TrackersApply,
+    /// Subscriptions: a new one from the search, and the page of one.
+    Subscribe,
+    RuleNew,
+    RuleEdit { id: u64 },
+    RuleClose,
+    RuleSave,
+    RuleForget { id: u64 },
+    RuleOn { id: u64, on: bool },
+    RuleRun { id: u64 },
+    RuleRes { which: usize, on: bool },
+    RuleFeed { id: String, on: bool },
+    RuleAuto { on: bool },
+    RulePreview,
+    /// A notice of the inbox, by its place.
+    NoticeGet { at: usize },
+    NoticeRead,
+    NoticeClear,
 }
 
 fn default_true() -> bool {
@@ -320,6 +359,8 @@ struct Kept {
     quit: bool,
     /// Others may call this PC for what is shared.
     accept: bool,
+    /// The open catalogs may be asked about what was found. Off until the user turns it on.
+    metadata: bool,
     sorts: sort::Sorts,
     links: Vec<link::Kept>,
     torrents: BTreeMap<String, Torrent>,
@@ -441,10 +482,12 @@ struct Wish {
     private: bool,
     /// Its category, when somebody told.
     sort: Option<String>,
+    /// A subscription took it: it starts with all its files, nobody is asked.
+    auto: bool,
 }
 
 /// What the thread that writes takes: the list, and the sources.
-type Writer = std::sync::mpsc::Sender<(Kept, sources::Kept)>;
+type Writer = std::sync::mpsc::Sender<(Kept, sources::Kept, rules::Kept)>;
 
 pub struct Downloads {
     kept: Kept,
@@ -501,6 +544,13 @@ pub struct Downloads {
     words: mpsc::UnboundedSender<String>,
     /// Those that play something that comes from here.
     players: Vec<std::process::Child>,
+    subs: rules::Kept,
+    /// The page of a subscription.
+    rule: Option<subs::RuleEdit>,
+    /// Subscriptions being looked at now.
+    running: std::collections::HashSet<u64>,
+    /// When the subscriptions were last looked over.
+    subs_looked: i64,
 }
 
 impl EventEmitter<Note> for Downloads {}
@@ -509,8 +559,8 @@ fn engine_folder() -> PathBuf {
     apps::data_dir().join("torrents")
 }
 
-fn writer(mut before: sources::Kept) -> (Writer, std::thread::JoinHandle<()>) {
-    let (to, asked) = std::sync::mpsc::channel::<(Kept, sources::Kept)>();
+fn writer(mut before: sources::Kept, mut subs: rules::Kept) -> (Writer, std::thread::JoinHandle<()>) {
+    let (to, asked) = std::sync::mpsc::channel::<(Kept, sources::Kept, rules::Kept)>();
     let thread = std::thread::spawn(move || while let Ok(mut kept) = asked.recv() {
         while let Ok(newer) = asked.try_recv() {
             kept = newer;
@@ -519,6 +569,10 @@ fn writer(mut before: sources::Kept) -> (Writer, std::thread::JoinHandle<()>) {
         if before != kept.1 {
             suite::keep(seek::KEPT, &kept.1);
             before = kept.1;
+        }
+        if subs != kept.2 {
+            suite::keep(rules::KEPT, &kept.2);
+            subs = kept.2;
         }
     });
     (to, thread)
@@ -531,7 +585,7 @@ fn link_id(id: &str) -> Option<u64> {
 impl Downloads {
     fn keep(&self) {
         if let Some((to, _)) = &self.writer {
-            let _ = to.send((self.kept.clone(), self.seek.kept.clone()));
+            let _ = to.send((self.kept.clone(), self.seek.kept.clone(), self.subs.clone()));
         }
     }
 
@@ -568,7 +622,7 @@ impl Downloads {
             self.waiting.push(wish);
             return self.start_engine(cx);
         };
-        let Wish { from, into, private, sort } = wish;
+        let Wish { from, into, private, sort, auto } = wish;
         self.looking += 1;
         let has_existing = match &from {
             torrent::Given::Text(m) if m.starts_with("magnet:") => trackers::magnet_has_trackers(m),
@@ -580,9 +634,12 @@ impl Downloads {
             match read {
                 Ok(mut found) => {
                     found.private |= private;
-                    this.prefs = false;
                     // The user may have deleted it meanwhile.
                     let sort = sort.filter(|s| this.kept.sorts.name(s).is_some()).unwrap_or_else(|| sort::of_files(&found.name, &found.files).to_owned());
+                    if auto {
+                        return this.take_all(found, sort, cx);
+                    }
+                    this.prefs = false;
                     this.choices.push(Choice { tree: tree::Tree::new(&found.files), found, into, sort, always: false });
                 }
                 Err(why) => cx.emit(Note::Refused(Refusal::Failed(why))),
@@ -597,7 +654,7 @@ impl Downloads {
         match asked(address) {
             Some(Asked::Torrent(from)) => {
                 let sort = self.next.take();
-                self.look(Wish { from: torrent::Given::Text(from), into, private: false, sort }, cx);
+                self.look(Wish { from: torrent::Given::Text(from), into, private: false, sort, auto: false }, cx);
             }
             Some(Asked::Link(url)) => {
                 let sort = self.next.take().unwrap_or_default();
@@ -716,7 +773,7 @@ impl Downloads {
 
     /// Something is going on that ends with the program.
     fn busy(&self) -> bool {
-        !self.runs.is_empty() || !self.players.is_empty() || self.starting || self.give.busy() || self.looking > 0 || self.items.iter().any(Item::active)
+        !self.runs.is_empty() || !self.players.is_empty() || self.starting || self.give.busy() || self.looking > 0 || self.items.iter().any(Item::active) || self.subscribed()
     }
 
     /// Ends the program when nobody sees it and nothing is left to do.
@@ -968,6 +1025,28 @@ impl Downloads {
         done()
     }
 
+    /// Starts a torrent with all its files, in the folder of its category: a subscription took it.
+    fn take_all(&mut self, found: torrent::Found, sort: String, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else { return };
+        let folder = self.kept.place(&sort);
+        let (name, chosen) = (found.name.clone(), (0..found.files.len()).collect::<Vec<_>>());
+        let trackers = trackers::extra_for_policy(self.seek.kept.tracker_policy, false, &self.seek.kept.trackers, found.private);
+        job(cx, move || engine.add(found, chosen, &folder, &trackers), move |this, begun, cx| {
+            match begun {
+                Ok(id) => {
+                    this.unknow(&id);
+                    this.kept.torrents.insert(id.clone(), Torrent { sort, ..Torrent::default() });
+                    this.keep();
+                    if !this.kept.quiet {
+                        this.notice(&id, &name, t!("Uma assinatura começou a baixar"), (t!("Ver os downloads"), "open".to_owned()), cx);
+                    }
+                }
+                Err(why) => cx.emit(Note::Refused(Refusal::Failed(why))),
+            }
+            this.tick(cx);
+        });
+    }
+
     /// Plays a torrent that is still coming, in the suite's player.
     fn watch(&self, id: String, cx: &mut Context<Self>) -> Outcome {
         let item = self.items.iter().find(|i| i.id == id);
@@ -1039,7 +1118,9 @@ impl Part for Downloads {
         .moves(&["open", "mark", "fold", "all", "take", "drop", "show", "start", "pick", "watch", "folder", "prefs", "notices", "stay"])
         // Where the search goes, with which account, and what of the user's others get: only the user's hand.
         .own(&["sort", "into", "always", "next", "among", "sort-folder", "sort-back", "sort-forget", "sort-each", "sort-new", "go", "find", "halt", "kind", "size", "from", "order", "alive", "get", "page", "site", "faults", "source", "back", "use", "address", "set", "unset", "save", "test", "test-all",
-            "picture", "answer", "import", "new-feed", "forget", "open-trackers", "save-trackers", "give", "copy-link", "save-file", "near", "accept"])
+            "picture", "answer", "import", "new-feed", "forget", "open-trackers", "save-trackers", "give", "copy-link", "save-file", "near", "accept",
+            "group", "expand", "details", "metadata", "catalog-add", "trackers-list", "trackers-probe", "trackers-drop-dead", "trackers-policy", "trackers-target", "trackers-find", "trackers-apply",
+            "subscribe", "rule-new", "rule-edit", "rule-close", "rule-save", "rule-forget", "rule-on", "rule-run", "rule-res", "rule-feed", "rule-auto", "rule-preview", "notice-get", "notice-read", "notice-clear"])
         .commands(&[
             Command::read("list", "Lists the downloads, with how far each one is"),
             Command::reaches("add", "Downloads an address, or reads a magnet link or a .torrent file so that the user chooses its files", m!("O endereço será acessado e o arquivo dele baixado.")).with(r#"{"address":"https://example.com/file.zip"}"#),
@@ -1074,6 +1155,7 @@ impl Part for Downloads {
                 this.front = window.is_window_active() && !this.hidden;
                 this.rest(window);
                 this.tick(cx);
+                this.subscriptions(cx);
             });
             if gone.is_err() {
                 return;
@@ -1084,7 +1166,12 @@ impl Part for Downloads {
             let told = this.update_in(cx, |this, window, cx| match pressed.split_once(' ') {
                 Some(("show", id)) => this.settle(Act::Show { id: id.into() }, window, cx),
                 Some(("watch", id)) => this.settle(Act::Watch { id: id.into() }, window, cx),
-                _ => this.come_back(window),
+                _ => {
+                    if pressed == "subs" {
+                        (this.tab, this.prefs) = (seek::SUBS, false);
+                    }
+                    this.come_back(window);
+                }
             });
             if told.is_err() {
                 return;
@@ -1099,11 +1186,13 @@ impl Part for Downloads {
         let seek = seek::Seek::new(window, cx);
         // What the user came to do last time is not known, and a list with something in it is what one looks after.
         let tab = if kept.links.is_empty() && kept.torrents.is_empty() { seek::SEARCH } else { seek::LIST };
-        let writer = writer(seek.kept.clone());
+        let subs: rules::Kept = suite::kept(rules::KEPT);
+        let writer = writer(seek.kept.clone(), subs.clone());
         let mut this = Self {
             tab, seek, give: seek::Give::default(), limit: Arc::new(AtomicU64::new(kept.limit())), kept, engine: None, waiting: Vec::new(), starting: false, looking: 0, choices: Vec::new(), items: Vec::new(),
             runs: HashMap::new(), before: HashMap::new(), failed: HashMap::new(), had: HashMap::new(), seen: Vec::new(), sent: HashMap::new(), round: 0, writer: Some(writer), asking: false, field,
             speeds: VecDeque::new(), free: None, picked: None, next: None, among: None, sort_name, prefs: false, saved: std::time::Instant::now(), hidden: false, minimized: false, player: false, nearby: seek::near().is_some(), front: true, words, players: Vec::new(),
+            subs, rule: None, running: Default::default(), subs_looked: 0,
         };
         let halves: Vec<_> = this.kept.links.iter().filter(|l| !l.whole).cloned().collect();
         job(cx, move || halves.into_iter().map(|l| (l.id, l.had())).collect::<HashMap<_, _>>(), |this, had, cx| {
@@ -1337,7 +1426,15 @@ impl Part for Downloads {
         match act {
             Act::List => return Ok(self.items.iter().map(|i| serde_json::json!({ "id": i.id, "name": i.name, "path": i.path, "done": i.done, "total": i.total, "state": i.about() })).collect()),
             Act::Add { address, into } => return self.add(&address, into, cx),
-            Act::Go(tab) => (self.tab, self.prefs) = (tab.min(seek::SOURCES), false),
+            Act::Go(tab) => (self.tab, self.prefs) = (tab.min(seek::SUBS), false),
+            Act::TrackersList(_) | Act::TrackersProbe | Act::TrackersDropDead | Act::TrackersPolicy(_) | Act::TrackersTarget(_) | Act::TrackersFind | Act::TrackersApply => return self.tracking_act(act, window, cx),
+            Act::Subscribe | Act::RuleNew | Act::RuleEdit { .. } | Act::RuleClose | Act::RuleSave | Act::RuleForget { .. } | Act::RuleOn { .. } | Act::RuleRun { .. } | Act::RuleRes { .. } | Act::RuleFeed { .. }
+                | Act::RuleAuto { .. } | Act::RulePreview | Act::NoticeGet { .. } | Act::NoticeRead | Act::NoticeClear => return self.subs_act(act, window, cx),
+            Act::Metadata { on } => {
+                self.kept.metadata = on;
+                self.seek.details = None;
+                self.keep();
+            }
             Act::Open => {
                 let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t!("Abrir").into()) });
                 cx.spawn(async move |this, cx| if let Ok(Ok(Some(paths))) = asked.await {
@@ -1468,7 +1565,13 @@ impl Part for Downloads {
             Leaving::Hide => {
                 self.hidden = true;
                 system::window::hide(kit::hwnd(window));
-                if self.items.iter().any(|i| i.mine && i.active()) { t!("Seus arquivos continuam sendo compartilhados.") } else { t!("O Downloads fecha sozinho quando terminar.") }
+                if self.items.iter().any(|i| i.mine && i.active()) {
+                    t!("Seus arquivos continuam sendo compartilhados.")
+                } else if self.subscribed() && !self.items.iter().any(Item::active) && self.runs.is_empty() {
+                    t!("As assinaturas continuam sendo verificadas. Desligue-as para o Downloads fechar.")
+                } else {
+                    t!("O Downloads fecha sozinho quando terminar.")
+                }
             }
             Leaving::Minimize => {
                 self.minimized = true;

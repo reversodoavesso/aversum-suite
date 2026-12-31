@@ -17,6 +17,8 @@ const CELLS: usize = 120;
 
 /// How long the files of a magnet link are looked for among those who have them.
 const SEARCH: Duration = Duration::from_secs(90);
+/// The most trackers a torrent is given by hand.
+const MOST_TRACKERS: usize = 60;
 
 /// A torrent that was read and not started: the user still chooses its files.
 #[derive(Clone)]
@@ -242,6 +244,39 @@ impl Engine {
                 Err(tf!("O torrent não começou: {e:#}"))
             }
         }
+    }
+
+    /// The number of a torrent, its trackers, and whether it is of a private site.
+    pub fn tracked(&self, id: &str) -> Option<(String, Vec<String>, bool)> {
+        let t = self.find(id)?;
+        let private = t.with_metadata(|m| m.info.info().private).unwrap_or(true);
+        Some((t.info_hash().as_string(), t.shared().trackers.iter().map(|u| u.to_string()).collect(), private))
+    }
+
+    /// Gives a torrent more trackers. The engine keeps them fixed, so it leaves the list and comes back over its own files: what came
+    /// stays, and the engine looks it over again. A torrent of a private site gets none. Gives back how many were new.
+    pub fn retrack(&self, id: &str, more: &[String]) -> Result<usize, String> {
+        let t = self.find(id).ok_or(t!("Este torrent não está mais na lista."))?;
+        if t.with_metadata(|m| m.info.info().private).unwrap_or(true) {
+            return Err(t!("Este torrent é de um site privado e não recebe rastreadores de fora.").into());
+        }
+        let had: Vec<String> = t.shared().trackers.iter().map(|u| u.to_string()).collect();
+        let (all, added) = trackers::merge_trackers(&had, &trackers::validate_public_list(more, trackers::MAX_BATCH)?, MOST_TRACKERS);
+        if added == 0 {
+            return Ok(0);
+        }
+        let number = t.id();
+        let one = saved::Saved { info_hash: t.info_hash().as_string(), trackers: all, output_folder: t.output_folder().to_owned(), only_files: t.only_files(), is_paused: t.is_paused() };
+        let bytes = t.with_metadata(|m| m.torrent_bytes.to_vec()).map_err(|e| format!("{e:#}"))?;
+        (|| -> anyhow::Result<()> {
+            saved::back(&self.state, saved::All::from([(number, one.clone())]))?;
+            self.files.trust(one.info_hash.clone());
+            self.rt.block_on(self.session.delete(TorrentIdOrHash::Id(number), false))?;
+            std::fs::write(self.state.join(format!("{}.torrent", one.info_hash)), &bytes)?;
+            self.again(number, &one, bytes)?;
+            Ok(saved::back(&self.state, saved::All::new())?)
+        })().map_err(|e| format!("{e:#}"))?;
+        Ok(added)
     }
 
     /// The torrent file.
@@ -585,6 +620,46 @@ mod tests {
         });
         assert!(over && std::fs::read(to.join("Fotos").join("a.bin")).unwrap() == whole, "{:?}", engine.items());
         assert_eq!(std::fs::read(to.join("Fotos").join("mais").join("b c.bin")).unwrap(), b"outro");
+        engine.stop();
+        drop(rt);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Trackers given to a torrent that goes on: it keeps its files, its place and its number, and gets them.
+    #[test]
+    fn a_torrent_gets_more_trackers_and_keeps_what_came() {
+        let base = std::env::temp_dir().join(format!("lioz-retrack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (source, to) = (base.join("Dados"), base.join("baixados"));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let whole: Vec<u8> = (0..400_000u32).map(|n| (n % 241) as u8).collect();
+        std::fs::write(source.join("a.bin"), &whole).unwrap();
+        std::fs::write(source.join("b.bin"), b"b").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let bytes = rt.block_on(async { librqbit::create_torrent(&source, Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap().as_bytes().unwrap().to_vec() });
+        let engine = Engine::start(base.join("estado"), to.clone(), 0, true, Work::Take, &HashSet::new()).unwrap();
+        let found = engine.look(Given::Bytes(bytes), &[]).unwrap();
+        let id = engine.add(found, vec![0, 1], &to, &["udp://tracker.one.example:6969/announce".into()]).unwrap();
+        settled(&engine);
+        // What came meanwhile: all of it, written where the engine keeps it. Nobody else is here to send it.
+        let place = engine.items()[0].path.clone();
+        std::fs::write(place.join("a.bin"), &whole).unwrap();
+        std::fs::write(place.join("b.bin"), b"b").unwrap();
+        let (hash, before, private) = engine.tracked(&id).unwrap();
+        assert!(!private && before.len() == 1, "{before:?}");
+        let added = engine.retrack(&id, &["udp://tracker.two.example:1337/announce".into(), before[0].clone()]).unwrap();
+        assert_eq!(added, 1);
+        let (same, after, _) = engine.tracked(&id).unwrap();
+        assert_eq!((same, after.len()), (hash, 2));
+        assert!(engine.retrack(&id, &["http://192.168.0.1/announce".into()]).is_err(), "never a tracker of the user's network");
+        let over = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            matches!(engine.items()[0].state, State::Sharing | State::Whole)
+        });
+        assert!(over, "{:?}", engine.items());
+        assert_eq!(engine.items()[0].path, place, "the same place");
+        assert!(std::fs::read(place.join("a.bin")).unwrap() == whole);
         engine.stop();
         drop(rt);
         std::fs::remove_dir_all(&base).unwrap();

@@ -30,7 +30,7 @@ search:
         type: json
   inputs:
     q: "title:({{ if .Keywords }}{{ .Keywords }}{{ else }}*{{ end }}) AND format:(\"Archive BitTorrent\")"
-    "fl[]": "identifier,title,item_size,btih,mediatype,publicdate,downloads"
+    "fl[]": "identifier,title,item_size,btih,mediatype,publicdate,downloads,licenseurl"
     "sort[]": "downloads desc"
     rows: 60
     output: json
@@ -62,6 +62,10 @@ search:
           args: "yyyy-MM-ddTHH:mm:ssZ"
     grabs:
       selector: downloads
+      optional: true
+    # The licence of the item, when its uploader chose one: shown beside it.
+    description:
+      selector: licenseurl
       optional: true
     # It does not say how many have it.
     seeders:

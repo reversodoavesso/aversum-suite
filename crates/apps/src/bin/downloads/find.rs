@@ -11,6 +11,36 @@ use crate::{feed, net::{Net, Trouble}, sources::Source};
 /// Sources asked at the same time.
 const ASKED: usize = 20;
 const TIME: Duration = Duration::from_secs(35);
+/// Pages of a feed that one search reads.
+const PAGES: usize = 3;
+
+/// The Torznab categories of each kind, for a search that asks only for one.
+pub fn cats_of(kind: Kind) -> Vec<u32> {
+    match kind {
+        Kind::Video => vec![2000, 5000],
+        Kind::Music => vec![3000],
+        Kind::Program => vec![4000],
+        Kind::Game => vec![1000, 4050],
+        Kind::Book => vec![7000, 3030],
+        Kind::Other => Vec::new(),
+    }
+}
+
+/// A short name of a licence, from its address: "CC BY 4.0", "Domínio público".
+pub fn licence(address: &str) -> Option<String> {
+    let a = address.trim().to_lowercase();
+    if a.contains("publicdomain") {
+        return Some(t!("Domínio público").into());
+    }
+    let rest = a.split("creativecommons.org/licenses/").nth(1)?;
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let kind = parts.next()?.to_uppercase();
+    let version = parts.next().filter(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    Some(match version {
+        Some(v) => format!("CC {kind} {v}"),
+        None => format!("CC {kind}"),
+    })
+}
 
 /// Something that was found.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,6 +67,10 @@ pub struct Hit {
     pub private: bool,
     /// Other sources that have the same: their ids and names.
     pub also: Vec<(String, String)>,
+    /// The licence it says it has, from a source that tells it.
+    pub rights: Option<String>,
+    /// From a source that comes with the program, not one the user added.
+    pub verified: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +231,8 @@ pub struct Ask {
     pub how: How,
     pub name: String,
     pub sessions: Sessions,
+    /// Torznab categories this search asks for. Empty is all.
+    pub cats: Vec<u32>,
 }
 
 pub enum Got {
@@ -290,6 +326,8 @@ impl Ask {
                     let private = matches!(&self.how, How::Site(d) if d.definition.privacy.is_some_and(|p| p != dredgr_engine::definition::Privacy::Public));
                     for h in &mut hits {
                         (h.source, h.from, h.base, h.private) = (self.source.id.clone(), self.name.clone(), base.clone(), private);
+                        h.verified = crate::sources::verified(&self.source.id);
+                        h.rights.take_if(|_| !h.verified);
                         h.title = short_title(&h.title);
                         h.hash = h.hash.as_deref().or(h.magnet.as_deref()).and_then(hash_of);
                         h.page.take_if(|p| !web(p));
@@ -338,17 +376,53 @@ impl Ask {
             let (magnet, link) = (magnet.filter(good), link.filter(good));
             Hit {
                 title: r.title, size: r.size.and_then(|s| u64::try_from(s).ok()).filter(|s| *s > 0), seeds: r.seeders, peers: r.leechers, at: r.published.0.max(0), kinds: r.categories,
-                hash, magnet, link, page: r.details.filter(good), ..Hit::default()
+                hash, magnet, link, page: r.details.filter(good), rights: r.description.as_deref().and_then(licence), ..Hit::default()
             }
         }).collect())
     }
 
     fn search_feed(&self, mut net: Net, base: &str, term: &str) -> Result<Vec<Hit>, Fault> {
+        let read = |net: &mut Net, url: String| -> Result<Vec<Hit>, Fault> {
+            let r = self.follow(net, url)?.map_err(|_| Fault::Changed)?;
+            feed::read(&String::from_utf8_lossy(&r), clock().now.0).map_err(|why| if net.robots { Fault::Robots(base.into()) } else { why.map_or(Fault::Changed, Fault::Says) })
+        };
+        // A plain feed is read as it is, and only what has the words stays.
+        if self.source.feed_kind == "rss" {
+            let all = read(&mut net, base.to_owned())?;
+            return Ok(if term.trim().is_empty() || term == crate::sources::TERM { all } else { crate::rules::of_term(term, all) });
+        }
         let key = self.source.secrets.0.get("apikey").map(|k| k.as_str()).unwrap_or_default();
-        let url = feed::address(base, key, term).ok_or_else(|| Fault::Unsafe(base.into()))?;
+        // As many pages as the feed said it gives, up to a few.
+        let limit = self.source.caps.as_ref().map_or(0, |c| c.max.min(100));
+        let mut page = feed::Page { cats: self.cats.clone(), offset: 0, limit };
+        let mut all = Vec::new();
+        for _ in 0..PAGES {
+            let url = feed::address_of(base, key, term, &page).ok_or_else(|| Fault::Unsafe(base.into()))?;
+            let hits = match read(&mut net, url) {
+                Ok(h) => h,
+                // What came on the first pages stays.
+                Err(_) if !all.is_empty() => break,
+                Err(why) => return Err(why),
+            };
+            let full = limit > 0 && hits.len() as u32 >= limit;
+            all.extend(hits);
+            if !full {
+                break;
+            }
+            page.offset += limit;
+        }
+        Ok(all)
+    }
+
+    /// What a Torznab feed says it can do.
+    pub fn caps(&self) -> Result<feed::Caps, Fault> {
+        let stop = AtomicBool::new(false);
+        let base = self.bases().into_iter().next().ok_or(Fault::Changed)?;
+        let mut net = self.net(&base, &stop)?;
+        let key = self.source.secrets.0.get("apikey").map(|k| k.as_str()).unwrap_or_default();
+        let url = feed::caps_address(&base, key).ok_or_else(|| Fault::Unsafe(base.clone()))?;
         let r = self.follow(&mut net, url)?.map_err(|_| Fault::Changed)?;
-        let read = feed::read(&String::from_utf8_lossy(&r), clock().now.0);
-        read.map_err(|why| if net.robots { Fault::Robots(base.into()) } else { why.map_or(Fault::Changed, Fault::Says) })
+        feed::caps(&String::from_utf8_lossy(&r)).map_err(|why| why.map_or(Fault::Changed, Fault::Says))
     }
 
     /// The body behind an address, or in `Err` the magnet link it leads to.
@@ -536,6 +610,14 @@ impl Filter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_licence_is_named_by_its_address() {
+        assert_eq!(licence("http://creativecommons.org/licenses/by-sa/4.0/").as_deref(), Some("CC BY-SA 4.0"));
+        assert_eq!(licence("https://creativecommons.org/licenses/by-nc/").as_deref(), Some("CC BY-NC"));
+        assert_eq!(licence("http://creativecommons.org/publicdomain/mark/1.0/").as_deref(), Some("Domínio público"));
+        assert!(licence("https://example.org/terms").is_none());
+    }
 
     fn hit(title: &str, hash: &str, seeds: Option<u64>, from: &str) -> Hit {
         Hit { title: title.into(), hash: hash_of(hash), seeds, from: from.into(), source: from.into(), ..Hit::default() }

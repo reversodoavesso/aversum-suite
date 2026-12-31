@@ -2,10 +2,10 @@
 
 use dredgr_engine::definition::Privacy;
 use gpui::{AnyElement, ObjectFit, StyledImage, img, uniform_list};
-use kit::{Banner, Checkbox, Chips, Disclosure, Field, MenuButton, MenuItem, Palette, Progress, ScrollArea, Select, Spinner, card, empty_state, password_field, setting_group, text_area, text_input, tokens::typography};
+use kit::{Banner, Checkbox, Chips, Disclosure, Field, MenuButton, MenuItem, Palette, Progress, ScrollArea, Select, Spinner, card, empty_state, password_field, setting_group, text_input, tokens::typography};
 
 use super::*;
-use crate::{find::{Ask, Fault, Hit, How, Kind, Order, SIZES}, seek::{Edit, Pane}, sources::Asks};
+use crate::{find::{Ask, Fault, Hit, How, Kind, Order, SIZES}, seek::{Edit, Pane, Shown}, sources::Asks};
 
 /// How tall a source that did not answer is.
 const FAULT: f32 = 56.;
@@ -69,7 +69,8 @@ impl Downloads {
         } else {
             Button::new("find", t!("Buscar")).kind(ButtonKind::Primary).disabled(term.is_empty()).on_click(press(cx, Act::Find { term }))
         };
-        let head = row().child(div().flex_1().child(search_field(&s.field, t!("Limpar"), cx))).child(turn);
+        let subscribe = (!s.term.is_empty() && !going).then(|| Button::new("subscribe", t!("Assinar")).icon(IconName::Rss).on_click(press(cx, Act::Subscribe)));
+        let head = row().child(div().flex_1().child(search_field(&s.field, t!("Limpar"), cx))).child(turn).children(subscribe);
         if s.asked == 0 {
             let on = s.on().count();
             let next = if s.loading { String::new() } else { tn!(on, "A busca vai a 1 fonte. Em Fontes você acrescenta outras.", "A busca vai a {} fontes. Em Fontes você muda quais.", on) };
@@ -88,7 +89,8 @@ impl Downloads {
             .child(half(Select::new("size", t!("Tamanho"), (0..SIZES.len()).map(size_name), Some(f.size)).on_select(pick(cx, Act::Size))))
             .child(half(Select::new("from", t!("Fonte"), std::iter::once(t!("Todas as fontes").to_owned()).chain(finders.iter().map(|f| f.1.clone())), Some(from)).on_select(pick(cx, Act::From))))
             .child(half(Select::new("order", t!("Ordem"), words(Order::ALL.map(|o| o.1), None), Order::ALL.iter().position(|o| o.0 == f.order)).on_select(pick(cx, Act::Order))))
-            .child(Checkbox::new("alive", t!("Só o que alguém envia"), f.alive).on_change(pick(cx, |on| Act::Alive { on })));
+            .child(Checkbox::new("alive", t!("Só o que alguém envia"), f.alive).on_change(pick(cx, |on| Act::Alive { on })))
+            .child(Checkbox::new("group", t!("Juntar o mesmo release"), s.grouped).on_change(pick(cx, |on| Act::Group { on })));
 
         let answered = s.asked - s.left.min(s.asked);
         let hidden = s.hits.len() - s.shown.len();
@@ -109,8 +111,8 @@ impl Downloads {
             };
             v_flex().flex_1().min_h_0().justify_center().child(empty_state(if going { IconName::Search } else { IconName::SearchX }, title, next, cx)).into_any_element()
         } else {
-            uniform_list("hits", s.shown.len(), cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _, cx| {
-                range.filter_map(|n| this.seek.shown.get(n).copied()).map(|at| this.hit(at, cx)).collect::<Vec<_>>()
+            uniform_list("hits", s.rows.len(), cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _, cx| {
+                range.filter_map(|n| this.seek.rows.get(n).copied()).map(|shown| this.hit(shown, cx)).collect::<Vec<_>>()
             })).flex_1().min_h_0().into_any_element()
         };
 
@@ -124,7 +126,25 @@ impl Downloads {
             let tall = px((rows.len() as f32 * FAULT).min(FAULT * 3.));
             shown.content(div().h(tall).child(ScrollArea::new("faults-list", v_flex().children(rows))))
         });
-        v_flex().flex_1().min_h_0().gap(space::SM).child(head).child(filters).child(status).child(list).children(faults).into_any_element()
+        let details = s.details.as_ref().map(|(at, got)| {
+            let title = s.hits.get(*at).map(|h| h.title.clone()).unwrap_or_default();
+            let inside = match got {
+                None => muted(t!("Perguntando aos catálogos abertos..."), cx).into_any_element(),
+                Some(Ok(None)) => muted(t!("Os catálogos abertos não conhecem este título."), cx).into_any_element(),
+                Some(Err(why)) => muted(tf!("O catálogo não respondeu: {why}"), cx).into_any_element(),
+                Some(Ok(Some(m))) => {
+                    let page = m.page.clone();
+                    v_flex().gap(space::XS)
+                        .child(typography::BODY.apply(div()).child(match m.year { Some(y) => format!("{} ({y})", m.title), None => m.title.clone() }))
+                        .children((!m.about.is_empty()).then(|| muted(m.about.clone(), cx)))
+                        .child(row().child(muted(tf!("Fonte: {}", m.credit), cx)).child(div().flex_1())
+                            .child(Button::new("meta-page", t!("Abrir no catálogo")).kind(ButtonKind::Ghost).icon(IconName::ExternalLink).on_click(move |_, _, cx| cx.open_url(&page))))
+                        .into_any_element()
+                }
+            };
+            card(cx).child(v_flex().gap(space::XS).child(section_label(title, cx)).child(inside))
+        });
+        v_flex().flex_1().min_h_0().gap(space::SM).child(head).child(filters).child(status).children(details).child(list).children(faults).into_any_element()
     }
 
     fn fault(&self, i: usize, id: &str, name: &str, why: &Fault, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -135,20 +155,35 @@ impl Downloads {
             .child(IconButton::new(("fix", i), IconName::Settings, tf!("Configurar {name}")).on_click(press(cx, Act::Source { id: id.to_owned() })))
     }
 
-    fn hit(&self, at: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn hit(&self, shown: Shown, cx: &mut Context<Self>) -> AnyElement {
+        let at = shown.hit;
         let h = &self.seek.hits[at];
         let taking = self.seek.taking.contains(&at);
         let click = cx.weak_entity();
-        ListRow::new(("hit", at), h.title.clone())
+        let group = self.seek.groups.get(shown.group).filter(|_| shown.first);
+        let many = group.filter(|g| g.sources.len() > 1 || g.members.len() > 1).map(|g| {
+            let open = self.seek.open.contains(&g.first);
+            let text = tn!(g.sources.len(), "Em 1 fonte", "Em {} fontes", g.sources.len());
+            Button::new(("expand", at), text).kind(ButtonKind::Ghost).icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }).on_click(press(cx, Act::Expand { hit: at }))
+        });
+        let traits = crate::release::Release::parse(&h.title).traits();
+        let about = if traits.is_empty() { h.about() } else { format!("{} · {traits}", h.about()) };
+        let item = ListRow::new(("hit", at), h.title.clone())
             .icon(h.icon())
-            .subtitle(h.about())
+            .subtitle(about)
             .trailing(row().gap(space::XS)
+                .children(many)
+                .children(h.verified.then(|| Badge::new(t!("Fonte verificada"), Tone::Success)))
+                .children(h.rights.clone().map(|r| Badge::new(r, Tone::Neutral)))
                 .children(h.private.then(|| Badge::new(t!("Privado"), Tone::Neutral)))
+                .children(self.kept.metadata.then(|| IconButton::new(("details", at), IconName::Info, t!("Detalhes")).on_click(press(cx, Act::Details { hit: at }))))
                 .children(h.page.is_some().then(|| IconButton::new(("page", at), IconName::ExternalLink, t!("Abrir a página")).on_click(press(cx, Act::Page { hit: at }))))
                 .child(if taking { div().w(px(32.)).child(Spinner::new(t!("Lendo o torrent"))).into_any_element() } else { IconButton::new(("get", at), IconName::Download, t!("Baixar")).on_click(press(cx, Act::Get { hit: at })).into_any_element() }))
             .on_click(move |e, window, cx| if e.click_count() >= 2 {
                 let _ = click.update(cx, |this, cx| this.send(Act::Get { hit: at }, window, cx));
-            })
+            });
+        // The others of the same release are under the first.
+        if shown.first { item.into_any_element() } else { div().pl(space::LG).child(item).into_any_element() }
     }
 
     pub(crate) fn share_tab(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -209,11 +244,7 @@ impl Downloads {
     pub(crate) fn sources_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.seek.pane {
             Some(Pane::Source(e)) => return self.source_page(e, cx),
-            Some(Pane::Trackers(field)) => return v_flex().flex_1().min_h_0().gap(space::MD)
-                .child(row().child(IconButton::new("back", IconName::ArrowLeft, t!("Voltar às fontes")).on_click(press(cx, Act::Back))).child(typography::TITLE.apply(div()).child(t!("Rastreadores"))))
-                .child(Field::new(t!("Um endereço por linha"), card(cx).child(text_area(field))).hint(t!("Eles ajudam a achar quem tem um arquivo. São usados nos torrents públicos e no que você compartilha, nunca nos de sites privados.")))
-                .child(row().justify_end().child(Button::new("cancel", t!("Cancelar")).on_click(press(cx, Act::Back))).child(Button::new("save-trackers", t!("Salvar")).kind(ButtonKind::Primary).on_click(press(cx, Act::SaveTrackers))))
-                .into_any_element(),
+            Some(Pane::Trackers(t)) => return self.tracking_page(t, cx),
             None => {}
         }
         let s = &self.seek;
@@ -227,10 +258,23 @@ impl Downloads {
         let list = uniform_list("sources", s.asks.len(), cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _, cx| {
             range.filter_map(|i| this.seek.asks.get(i).map(|a| this.source(i, a, cx))).collect::<Vec<_>>()
         })).flex_1().min_h_0();
+        // Feeds of what may be shared freely, that come with the program and are off until the user adds them.
+        let missing: Vec<_> = crate::sources::CATALOG.iter().filter(|c| s.ask(c.id).is_none()).collect();
+        let catalog = (!missing.is_empty()).then(|| {
+            let rows = missing.into_iter().enumerate().map(|(i, c)| {
+                let id = c.id.to_owned();
+                ListRow::new(("catalog", i), c.name).icon(IconName::BookOpen).subtitle(lang::say(c.about).to_owned())
+                    .trailing(row().gap(space::XS).child(Badge::new(t!("Verificada"), Tone::Success)).child(Button::new(("catalog-add", i), t!("Adicionar")).on_click(press(cx, Act::CatalogAdd { id }))))
+                    .into_any_element()
+            }).collect::<Vec<_>>();
+            Disclosure::new("catalog", t!("Catálogo verificado: conteúdo de livre distribuição"), true)
+                .content(v_flex().child(muted(t!("Estes feeds vêm com o app e só são acessados depois que você os adiciona."), cx)).children(rows))
+        });
         v_flex().flex_1().min_h_0().gap(space::SM)
             .child(muted(t!("Uma fonte é um site onde a busca procura. Importe definições no formato Cardigann (.yml), ou adicione o endereço Torznab de um programa que já reúne sites."), cx))
             .child(head)
             .child(list)
+            .children(catalog)
             .into_any_element()
     }
 
@@ -243,11 +287,14 @@ impl Downloads {
         if ask.lacks_login() {
             return (t!("Precisa da sua conta no site").into(), Tone::Warning);
         }
-        match self.seek.went.get(id) {
-            Some(Ok(0)) => (t!("Respondeu, sem resultados").into(), Tone::Success),
-            Some(Ok(n)) => (tn!(*n, "Funciona: 1 resultado", "Funciona: {} resultados", n), Tone::Success),
-            Some(Err(why)) => (why.text(), Tone::Danger),
-            None => (String::new(), Tone::Neutral),
+        match (self.seek.went.get(id), &ask.source.checked) {
+            (Some(Ok(0)), _) => (t!("Respondeu, sem resultados").into(), Tone::Success),
+            (Some(Ok(n)), _) => (tn!(*n, "Funciona: 1 resultado", "Funciona: {} resultados", n), Tone::Success),
+            (Some(Err(why)), _) => (why.text(), Tone::Danger),
+            // What the last test said, also when it was before this start of the program.
+            (None, Some(c)) if c.found.is_some() => (tf!("Funcionou no teste de {}", when_text(c.at)), Tone::Success),
+            (None, Some(c)) => (tf!("Falhou no teste de {}: {}", when_text(c.at), c.fault), Tone::Danger),
+            (None, None) => (String::new(), Tone::Neutral),
         }
     }
 
@@ -263,13 +310,15 @@ impl Downloads {
                 },
                 host(if ask.source.address.is_empty() { d.definition.links.first().map_or("", |l| l) } else { &ask.source.address }),
             ),
-            How::Feed => ("Torznab", host(&ask.source.address)),
+            How::Feed => (if ask.source.feed_kind == "rss" { "RSS" } else { "Torznab" }, host(&ask.source.address)),
         };
+        let origin = if crate::sources::verified(&id) { Badge::new(t!("Verificada"), Tone::Success) } else { Badge::new(t!("Adicionada por você"), Tone::Neutral) };
         let open = Act::Source { id: id.clone() };
         ListRow::new(("source", i), ask.name.clone())
             .icon(if matches!(ask.how, How::Feed) { IconName::Link } else { IconName::Globe })
             .subtitle([kind.to_owned(), site].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "))
             .trailing(row()
+                .child(origin)
                 .children((!health.is_empty()).then(|| Badge::new(health, tone)))
                 .child(Switch::new(("use", i), tf!("Usar {}", ask.name), !ask.source.off).bare().on_change(pick(cx, move |on| Act::Use { id: id.clone(), on }))))
             .on_click(press(cx, open))
@@ -315,7 +364,7 @@ impl Downloads {
                 fields.push(Field::new(t!("Outro endereço"), text_input(&e.address, cx)).hint(t!("Seu login vai para este endereço. Use só um que seja mesmo do site.")).into_any_element());
             }
         }
-        let rows = ask.map(Ask::rows).unwrap_or_else(|| Ask { source: e.source.clone(), how: How::Feed, name: String::new(), sessions: Default::default() }.rows());
+        let rows = ask.map(Ask::rows).unwrap_or_else(|| Ask { source: e.source.clone(), how: How::Feed, name: String::new(), sessions: Default::default(), cats: Vec::new() }.rows());
         for (i, r) in rows.into_iter().enumerate() {
             let now = e.source.values.get(&r.name).cloned().unwrap_or_else(|| r.default.clone());
             let field = e.fields.iter().find(|f| f.0 == r.name).map(|f| &f.1);

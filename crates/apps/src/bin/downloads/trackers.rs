@@ -314,6 +314,167 @@ fn probe_one_public(tracker: &str, timeout: Duration, alone: bool) -> TrackerPro
     }
 }
 
+/// What one tracker says of one torrent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scrape {
+    pub url: String,
+    pub seeders: Option<u32>,
+    pub leechers: Option<u32>,
+    pub completed: Option<u32>,
+    pub latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Scrape {
+    /// Somebody there has it whole.
+    pub fn good(&self) -> bool {
+        self.error.is_none() && self.seeders.is_some_and(|s| s > 0)
+    }
+}
+
+/// The 20 bytes of a hash written in 40 hex digits.
+pub fn hash_bytes(hex: &str) -> Option<[u8; 20]> {
+    let hex = hex.trim();
+    if hex.len() != 40 {
+        return None;
+    }
+    let mut out = [0u8; 20];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn udp_connect(socket: &UdpSocket, addr: SocketAddr) -> Result<u64, String> {
+    let mut tx = [0u8; 4];
+    let _ = getrandom::fill(&mut tx);
+    let mut req = [0u8; 16];
+    req[0..8].copy_from_slice(&UDP_PROTOCOL_ID.to_be_bytes());
+    req[12..16].copy_from_slice(&tx);
+    socket.send_to(&req, addr).map_err(|e| format!("udp send failed: {e}"))?;
+    let mut buf = [0u8; 64];
+    let (n, _) = socket.recv_from(&mut buf).map_err(|e| format!("udp timeout/recv: {e}"))?;
+    if n < 16 || buf[0..4] != [0, 0, 0, 0] || buf[4..8] != tx {
+        return Err("unexpected udp reply".into());
+    }
+    Ok(u64::from_be_bytes(buf[8..16].try_into().unwrap_or_default()))
+}
+
+/// BEP-15 scrape: connect, then ask for one hash.
+fn scrape_udp_addr(addr: SocketAddr, hash: &[u8; 20], timeout: Duration) -> Result<(u32, u32, u32), String> {
+    let socket = UdpSocket::bind(if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).map_err(|e| format!("udp bind failed: {e}"))?;
+    socket.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    let connection = udp_connect(&socket, addr)?;
+    let mut tx = [0u8; 4];
+    let _ = getrandom::fill(&mut tx);
+    let mut req = Vec::with_capacity(36);
+    req.extend_from_slice(&connection.to_be_bytes());
+    req.extend_from_slice(&2u32.to_be_bytes());
+    req.extend_from_slice(&tx);
+    req.extend_from_slice(hash);
+    socket.send_to(&req, addr).map_err(|e| format!("udp send failed: {e}"))?;
+    let mut buf = [0u8; 64];
+    let (n, _) = socket.recv_from(&mut buf).map_err(|e| format!("udp timeout/recv: {e}"))?;
+    let word = |at: usize| u32::from_be_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]]);
+    if n >= 8 && word(0) == 3 {
+        return Err(format!("tracker error: {}", String::from_utf8_lossy(&buf[8..n]).chars().take(80).collect::<String>()));
+    }
+    if n < 20 || word(0) != 2 || buf[4..8] != tx {
+        return Err("unexpected udp reply".into());
+    }
+    Ok((word(8), word(16), word(12)))
+}
+
+/// The scrape address of an announce address, when the tracker follows the convention.
+pub fn scrape_url(announce: &str) -> Option<String> {
+    let mut url = Url::parse(announce).ok()?;
+    let last = url.path_segments()?.next_back()?.to_owned();
+    let rest = last.strip_prefix("announce")?;
+    let path = url.path();
+    let path = format!("{}scrape{rest}", &path[..path.len() - last.len()]);
+    url.set_path(&path);
+    Some(url.into())
+}
+
+/// The number after `key` in a bencoded dictionary, as in `8:completei5e`.
+fn bencoded_number(b: &[u8], key: &str) -> Option<u32> {
+    let mark = format!("{}:{key}i", key.len());
+    let at = b.windows(mark.len()).position(|w| w == mark.as_bytes())? + mark.len();
+    let end = b[at..].iter().position(|c| *c == b'e')? + at;
+    std::str::from_utf8(&b[at..end]).ok()?.parse().ok()
+}
+
+fn scrape_http_with_agent(agent: &ureq::Agent, announce: &str, hash: &[u8; 20], timeout: Duration) -> Result<(u32, u32, u32), String> {
+    let url = scrape_url(announce).ok_or("this tracker has no scrape address")?;
+    let coded: String = percent_encoding::percent_encode(hash, percent_encoding::NON_ALPHANUMERIC).collect();
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let mut resp = agent.get(&format!("{url}{sep}info_hash={coded}")).config().timeout_global(Some(timeout)).build().call().map_err(|e| format!("http error: {e}"))?;
+    if !(200..300).contains(&resp.status().as_u16()) {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp.body_mut().with_config().limit(64 * 1024).read_to_vec().map_err(|e| e.to_string())?;
+    if let Some(at) = body.windows(14).position(|w| w == b"failure reason") {
+        return Err(format!("tracker error: {}", String::from_utf8_lossy(&body[at + 14..]).chars().take(80).collect::<String>()));
+    }
+    match (bencoded_number(&body, "complete"), bencoded_number(&body, "incomplete"), bencoded_number(&body, "downloaded")) {
+        (Some(s), Some(l), d) => Ok((s, l, d.unwrap_or(0))),
+        _ => Err("the tracker does not know this torrent".into()),
+    }
+}
+
+fn scrape_one(tracker: &str, hash: &[u8; 20], timeout: Duration, alone: bool) -> Scrape {
+    let mut out = Scrape { url: suite::door::redact_text(tracker), ..Scrape::default() };
+    let fail = |mut out: Scrape, why: String| {
+        out.error = Some(why);
+        out
+    };
+    if !may(tracker, false) {
+        return fail(out, "blocked: invalid or local network tracker address".into());
+    }
+    if alone {
+        return fail(out, "offline mode (DOWNLOADS_ALONE)".into());
+    }
+    let Ok(parsed) = Url::parse(tracker) else { return fail(out, "invalid URL".into()) };
+    let started = Instant::now();
+    let got = match parsed.scheme() {
+        "udp" => {
+            let addrs: Vec<SocketAddr> = parsed.host_str().and_then(|h| (h, parsed.port().unwrap_or(80)).to_socket_addrs().ok()).map(Iterator::collect).unwrap_or_default();
+            if addrs.is_empty() || addrs.iter().any(|a| !crate::net::public(a.ip())) {
+                return fail(out, "blocked: resolves to non-public address".into());
+            }
+            scrape_udp_addr(addrs[0], hash, timeout)
+        }
+        _ => {
+            let (agent, proxied) = crate::net::outside();
+            if proxied && leads_home(&parsed) {
+                return fail(out, "blocked: resolves to non-public address".into());
+            }
+            scrape_http_with_agent(&agent, tracker, hash, timeout)
+        }
+    };
+    match got {
+        Ok((s, l, c)) => {
+            (out.seeders, out.leechers, out.completed, out.latency_ms) = (Some(s), Some(l), Some(c), Some(started.elapsed().as_millis() as u64));
+            out
+        }
+        Err(e) => fail(out, e),
+    }
+}
+
+/// Asks every tracker, at the same time, how many have and take one torrent. The best come first.
+pub fn scrape(trackers: &[String], hash_hex: &str, timeout_ms: u64, alone: bool) -> Result<Vec<Scrape>, String> {
+    let hash = hash_bytes(hash_hex).ok_or("the number of this torrent is not valid")?;
+    let timeout = Duration::from_millis(timeout_ms.clamp(500, 5000));
+    let capped: Vec<String> = trackers.iter().take(MAX_TEST_BATCH).cloned().collect();
+    let mut all: Vec<Scrape> = std::thread::scope(|s| {
+        let handles: Vec<_> = capped.iter().map(|t| s.spawn(move || scrape_one(t, &hash, timeout, alone))).collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    all.sort_by(|a, b| b.good().cmp(&a.good()).then(b.seeders.cmp(&a.seeders)).then(a.latency_ms.cmp(&b.latency_ms)));
+    Ok(all)
+}
+
 /// Probes tracker health and latency concurrently without modifying saved settings.
 pub fn probe_trackers(trackers: &[String], timeout_ms: u64, alone: bool) -> Vec<TrackerProbe> {
     let timeout = Duration::from_millis(timeout_ms.clamp(500, 5000));
@@ -509,5 +670,63 @@ mod tests {
         // Public probe_trackers strictly rejects local/private addresses without contacting them.
         let results = probe_trackers(&["udp://127.0.0.1:6969/announce".into(), "http://192.168.0.1/announce".into()], 1000, false);
         assert!(results.iter().all(|r| !r.alive && r.error.as_deref().is_some_and(|e| e.contains("blocked"))));
+    }
+
+    const HASH: &str = "89af5ea5f72865186e15e36ab5e717abce4310cc";
+
+    #[test]
+    fn a_tracker_says_how_many_have_a_torrent() {
+        let hash = hash_bytes(HASH).unwrap();
+        assert_eq!(hash[0], 0x89);
+        assert!(hash_bytes("xyz").is_none());
+        assert_eq!(scrape_url("http://t.example/announce").as_deref(), Some("http://t.example/scrape"));
+        assert_eq!(scrape_url("https://t.example/x/announce.php?k=1").as_deref(), Some("https://t.example/x/scrape.php?k=1"));
+        assert_eq!(scrape_url("http://t.example/a"), None);
+
+        // UDP: connect, then scrape.
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = udp.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let (_, peer) = udp.recv_from(&mut buf).unwrap();
+            let mut reply = [0u8; 16];
+            reply[4..8].copy_from_slice(&buf[12..16]);
+            reply[8..16].copy_from_slice(&7u64.to_be_bytes());
+            udp.send_to(&reply, peer).unwrap();
+            let (n, peer) = udp.recv_from(&mut buf).unwrap();
+            assert_eq!((n, &buf[0..8], &buf[8..12]), (36, &7u64.to_be_bytes()[..], &2u32.to_be_bytes()[..]));
+            assert_eq!(buf[16..36], hash);
+            let mut reply = Vec::new();
+            reply.extend_from_slice(&2u32.to_be_bytes());
+            reply.extend_from_slice(&buf[12..16]);
+            for n in [12u32, 340, 5] {
+                reply.extend_from_slice(&n.to_be_bytes());
+            }
+            udp.send_to(&reply, peer).unwrap();
+        });
+        assert_eq!(scrape_udp_addr(addr, &hash, Duration::from_secs(2)), Ok((12, 5, 340)));
+        server.join().unwrap();
+
+        // HTTP: the scrape address, with the hash in it.
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = tcp.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut s, _) = tcp.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap();
+            let body = b"d5:filesd20:aaaaaaaaaaaaaaaaaaaad8:completei9e10:downloadedi70e10:incompletei4eeee";
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes());
+            let _ = s.write_all(body);
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        assert_eq!(scrape_http_with_agent(&agent, &format!("http://{at}/announce"), &hash, Duration::from_secs(2)), Ok((9, 4, 70)));
+        assert!(server.join().unwrap().starts_with("GET /scrape?info_hash=%89%AF"));
+
+        // A tracker of the user's own network is never asked.
+        let all = scrape(&["udp://127.0.0.1:1/announce".into()], HASH, 1000, false).unwrap();
+        assert!(all[0].error.as_deref().is_some_and(|e| e.contains("blocked")) && !all[0].good());
+        assert!(scrape(&[], "bad", 1000, false).is_err());
     }
 }

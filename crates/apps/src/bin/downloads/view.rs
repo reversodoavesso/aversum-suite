@@ -162,6 +162,10 @@ impl Downloads {
                     .about(t!("Enquanto um torrent baixa, partes dele são enviadas a outros, e quem participa vê o endereço deste PC na internet.")).into_any_element(),
                 SettingRow::new(t!("Avisar quando um torrent começa e termina"), Switch::new("notices", t!("Avisar quando um torrent começa e termina"), !self.kept.quiet).bare().on_change(pick(cx, |on| Act::Notices { on }))).into_any_element(),
             ], cx))
+            .child(kit::setting_group(t!("Busca"), [
+                SettingRow::new(t!("Detalhes de catálogos abertos"), Switch::new("metadata", t!("Detalhes de catálogos abertos"), self.kept.metadata).bare().on_change(pick(cx, |on| Act::Metadata { on })))
+                    .about(t!("Ligado, o botão Detalhes de um resultado pergunta o nome dele ao Wikidata, à Open Library ou ao MusicBrainz. Só o título vai, só quando você pede, e a resposta fica guardada neste PC.")).into_any_element(),
+            ], cx))
     }
 }
 
@@ -197,8 +201,12 @@ impl Render for Downloads {
             0 => t!("Downloads").to_owned(),
             n => format!("{} ({n})", t!("Downloads")),
         };
+        let subs = match self.subs.unread() {
+            0 => t!("Assinaturas").to_owned(),
+            n => format!("{} ({n})", t!("Assinaturas")),
+        };
         let tabs = kit::Tabs::new("tabs", if self.prefs { usize::MAX } else { self.tab })
-            .tab_with(IconName::Search, t!("Buscar")).tab_with(IconName::Download, count).tab_with(IconName::Share2, t!("Compartilhar")).tab_with(IconName::Globe, t!("Fontes"))
+            .tab_with(IconName::Search, t!("Buscar")).tab_with(IconName::Download, count).tab_with(IconName::Share2, t!("Compartilhar")).tab_with(IconName::Globe, t!("Fontes")).tab_with(IconName::Rss, subs)
             .on_select(pick(cx, Act::Go));
         let prefs = if self.prefs { (IconName::ArrowLeft, t!("Voltar")) } else { (IconName::Settings, t!("Preferências")) };
         let window = column().id("drop-here").drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(p.hover))
@@ -212,6 +220,7 @@ impl Render for Downloads {
             let page = match self.tab {
                 seek::SHARE => self.share_tab(cx),
                 seek::SOURCES => self.sources_tab(cx),
+                seek::SUBS => self.subs_tab(cx),
                 _ => self.search_tab(cx),
             };
             // What was asked for from the results is answered here, and the results stay.
