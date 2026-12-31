@@ -2171,6 +2171,9 @@ pub mod foldersize {
     struct Inner {
         map: HashMap<PathBuf, CacheEntry>,
         seq: u64,
+        /// The last size of folders `invalidate` forgot (a refresh), never an answer: only to tell whether their next
+        /// measurement differs.
+        forgotten: HashMap<PathBuf, FolderSize>,
     }
 
     /// Folder sizes shared by the Size column, the preview pane and Properties. Sizes keep
@@ -2221,14 +2224,29 @@ pub mod foldersize {
             let Ok(mut g) = self.inner.lock() else { return };
             g.seq += 1;
             let seq = g.seq;
-            g.map.insert(dir.to_path_buf(), CacheEntry { size, seq, provisional: false });
+            let forgotten = g.forgotten.remove(dir);
+            let old = g.map.insert(dir.to_path_buf(), CacheEntry { size, seq, provisional: false }).map(|e| e.size).or(forgotten);
+            // A folder measured again came out different: what changed did so outside this program, so the sizes of the folders
+            // above it are wrong too. Only their own entries go; one beside keeps its size.
+            if old.is_some_and(|o| (o.bytes, o.files, o.dirs) != (size.bytes, size.files, size.dirs)) {
+                for above in dir.ancestors().skip(1) {
+                    g.map.remove(above);
+                }
+            }
             Self::trim(&mut g, self.capacity);
             drop(g);
             self.mark_dirty();
         }
 
         pub fn invalidate(&self, dir: &Path) {
-            let removed = self.inner.lock().ok().and_then(|mut g| g.map.remove(dir)).is_some();
+            let removed = self.inner.lock().ok().and_then(|mut g| {
+                let e = g.map.remove(dir)?;
+                if g.forgotten.len() >= self.capacity {
+                    g.forgotten.clear();
+                }
+                g.forgotten.insert(dir.to_path_buf(), e.size);
+                Some(())
+            }).is_some();
             if removed {
                 self.mark_dirty();
             }
@@ -2460,6 +2478,29 @@ pub mod foldersize {
             assert!(d.load_from(&file) >= 1);
             assert_eq!(d.get(&root), None);
             assert_eq!(d.provisional(&root), Some(s));
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn a_folder_that_measures_different_forgets_the_folders_above() {
+            let root = tree("cache_remeasure");
+            let c = FolderSizeCache::new(10);
+            let beside = root.join("empty");
+            for d in [root.clone(), root.join("a"), root.join("a/b"), beside.clone()] {
+                c.get_or_compute(&d, &|| false, &mut |_| {}).unwrap();
+            }
+            // the same size again changes nothing above
+            c.invalidate(&root.join("a/b"));
+            c.get_or_compute(&root.join("a/b"), &|| false, &mut |_| {}).unwrap();
+            assert!(c.get(&root).is_some() && c.get(&root.join("a")).is_some());
+            // another program adds a file deep inside; a/b is refreshed and comes out bigger
+            std::fs::write(root.join("a/b/z3.bin"), vec![0u8; 10]).unwrap();
+            c.invalidate(&root.join("a/b"));
+            c.get_or_compute(&root.join("a/b"), &|| false, &mut |_| {}).unwrap();
+            assert_eq!(c.get(&root.join("a")), None, "its parent");
+            assert_eq!(c.get(&root), None, "further up");
+            assert!(c.get(&beside).is_some(), "a folder beside them keeps its size");
+            assert_eq!(c.get_or_compute(&root, &|| false, &mut |_| {}).unwrap().bytes, 76_010);
             std::fs::remove_dir_all(&root).unwrap();
         }
 

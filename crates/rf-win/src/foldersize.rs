@@ -17,7 +17,8 @@
 //! value is only a first guess: a folder's own date does not move when something deep inside it
 //! changes, so values read from the file are *provisional*. They are shown at once
 //! ([`SizeState::Provisional`]) and every provisional folder is measured again when it is asked
-//! for; the fresh result replaces the guess.
+//! for; the fresh result replaces the guess. A fresh result that differs from what was remembered
+//! for that folder makes the cache forget the folders above it, so they are measured again too.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -597,6 +598,9 @@ pub struct FolderSizeCache {
     /// Something changed since the cache file was last written.
     dirty: Mutex<bool>,
     dirty_cv: Condvar,
+    /// The last size of folders [`invalidate`](Self::invalidate) forgot (F5), never an answer: only to tell whether their next
+    /// measurement differs. Locked after `map`, never before.
+    forgotten: Mutex<HashMap<String, FolderSize>>,
 }
 
 impl Default for FolderSizeCache {
@@ -615,7 +619,7 @@ fn dir_mtime(dir: &Path) -> Option<SystemTime> {
 
 impl FolderSizeCache {
     pub fn new(capacity: usize) -> Self {
-        Self { map: Mutex::new(HashMap::new()), seq: AtomicU64::new(1), capacity: capacity.max(16), dirty: Mutex::new(false), dirty_cv: Condvar::new() }
+        Self { map: Mutex::new(HashMap::new()), seq: AtomicU64::new(1), capacity: capacity.max(16), dirty: Mutex::new(false), dirty_cv: Condvar::new(), forgotten: Mutex::new(HashMap::new()) }
     }
 
     fn mark_dirty(&self) {
@@ -653,7 +657,16 @@ impl FolderSizeCache {
                 let cut = seqs[seqs.len() / 2];
                 map.retain(|_, e| e.seq > cut);
             }
-            map.insert(key(dir), CacheEntry { mtime, size, seq: self.seq.fetch_add(1, Ordering::Relaxed), provisional: false });
+            let k = key(dir);
+            let forgotten = self.forgotten.lock().remove(&k);
+            let old = map.insert(k, CacheEntry { mtime, size, seq: self.seq.fetch_add(1, Ordering::Relaxed), provisional: false });
+            // A folder measured again came out different: whatever changed did so outside this program (the folders above it
+            // kept their own date), so their remembered sizes are wrong too. Only their own entries go; one beside keeps its size.
+            if old.map(|o| o.size).or(forgotten).is_some_and(|o| (o.bytes, o.files, o.dirs) != (size.bytes, size.files, size.dirs)) {
+                for above in dir.ancestors().skip(1) {
+                    map.remove(&key(above));
+                }
+            }
         }
         self.mark_dirty();
     }
@@ -662,7 +675,20 @@ impl FolderSizeCache {
     pub fn invalidate(&self, dir: &Path) {
         let k = key(dir);
         let prefix = format!("{k}\\");
-        self.map.lock().retain(|p, _| *p != k && !p.starts_with(&prefix));
+        let mut gone = Vec::new();
+        self.map.lock().retain(|p, e| {
+            let keep = *p != k && !p.starts_with(&prefix);
+            if !keep {
+                gone.push((p.clone(), e.size));
+            }
+            keep
+        });
+        let mut forgotten = self.forgotten.lock();
+        if forgotten.len() + gone.len() > self.capacity {
+            forgotten.clear();
+        }
+        forgotten.extend(gone);
+        drop(forgotten);
         self.mark_dirty();
     }
 
@@ -1143,6 +1169,30 @@ mod tests {
         assert!(cache.get(&root.join("a")).is_none(), "its parent");
         assert!(cache.get(&root).is_none(), "further up");
         assert!(cache.get(&beside).is_some(), "a folder beside them keeps its size");
+    }
+
+    #[test]
+    fn a_folder_that_measures_different_forgets_the_folders_above() {
+        let root = tree("cache-remeasure");
+        let cache = FolderSizeCache::default();
+        let beside = root.join("beside");
+        std::fs::create_dir_all(&beside).unwrap();
+        for d in [root.clone(), root.join("a"), root.join("a/b"), beside.clone()] {
+            cache.get_or_compute(&d, &|| false, &mut |_| {}).unwrap();
+        }
+        // The same size again changes nothing above.
+        cache.invalidate(&root.join("a/b"));
+        cache.get_or_compute(&root.join("a/b"), &|| false, &mut |_| {}).unwrap();
+        assert!(cache.get(&root).is_some() && cache.get(&root.join("a")).is_some());
+        // Another program adds a file deep inside; a/b is measured again (F5 there) and comes out bigger.
+        std::fs::write(root.join("a/b/z3.bin"), vec![0u8; 10]).unwrap();
+        cache.invalidate(&root.join("a/b"));
+        cache.get_or_compute(&root.join("a/b"), &|| false, &mut |_| {}).unwrap();
+        assert!(cache.get(&root.join("a")).is_none(), "its parent");
+        assert!(cache.get(&root).is_none(), "further up");
+        assert!(cache.get(&beside).is_some(), "a folder beside them keeps its size");
+        assert_eq!(cache.get_or_compute(&root, &|| false, &mut |_| {}).unwrap().bytes, 76_010);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
