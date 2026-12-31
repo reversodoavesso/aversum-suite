@@ -39,6 +39,10 @@ const DOCS: [&str; 7] = [".md", ".markdown", ".epub", ".docx", ".odt", ".rtf", "
 const FONTS: [&str; 4] = [".ttf", ".otf", ".ttc", ".otc"];
 const CALENDARS: [&str; 1] = [".ics"];
 const TORRENTS: [&str; 1] = [".torrent"];
+/// The addresses of one file, with their hashes, which Downloads takes as it takes a torrent.
+const METALINKS: [&str; 2] = [".meta4", ".metalink"];
+/// Where Windows looks for what opens a magnet link.
+const MAGNET: &str = r"Software\Classes\magnet";
 const PAGES: [&str; 2] = [".htm", ".html"];
 const LINKS: [&str; 2] = ["http", "https"];
 const DRAW_IMAGES: [&str; 6] = [".png", ".bmp", ".jpg", ".jpeg", ".gif", ".webp"];
@@ -275,12 +279,32 @@ fn offer_browser(exe: &Path) -> Result<()> {
     write(REGISTERED, &browser_name(), &own)
 }
 
-/// Torrents, when the app for them is installed. A magnet link goes the same way as its file.
+/// Torrents and Metalinks, when the app for them is installed. A magnet link goes the same way as a torrent.
 fn offer_downloads(exe: &Path) -> Result<()> {
     offer("Torrent", "Torrent", exe, &TORRENTS)?;
+    offer("Metalink", "Metalink", exe, &METALINKS)?;
     let id = progid("Torrent");
     write(&format!(r"{CLASSES}\{id}"), "URL Protocol", "")?;
+    take_magnet(exe)?;
     register_app_capabilities("downloads", exe)
+}
+
+/// Windows opens a magnet link only when the protocol has a key of its own. It is written when none is there or it is ours;
+/// another program's stays, and the user picks between them in the Windows settings.
+fn take_magnet(exe: &Path) -> Result<()> {
+    if read(&format!(r"{MAGNET}\shell\open\command"), "").is_some() && !magnet_is_ours() {
+        return Ok(());
+    }
+    let exe = exe.display();
+    write(MAGNET, "", "URL:Magnet")?;
+    write(MAGNET, "URL Protocol", "")?;
+    write(MAGNET, apps::SUITE, "1")?;
+    write(&format!(r"{MAGNET}\DefaultIcon"), "", &format!("\"{exe}\",0"))?;
+    write(&format!(r"{MAGNET}\shell\open\command"), "", &format!("\"{exe}\" \"%1\""))
+}
+
+fn magnet_is_ours() -> bool {
+    read(MAGNET, apps::SUITE).is_some()
 }
 
 fn browser_name() -> String {
@@ -343,7 +367,7 @@ fn kinds(id: &str) -> &'static [(&'static str, &'static str, &'static [&'static 
         "planner" => &[("Calendar", m!("Calendário"), &CALENDARS)],
         "draw" => &[("Draw", m!("Desenho"), &DRAW_IMAGES)],
         "browser" => &[("Page", m!("Página da web"), &PAGES)],
-        "downloads" => &[("Torrent", "Torrent", &TORRENTS)],
+        "downloads" => &[("Torrent", "Torrent", &TORRENTS), ("Metalink", "Metalink", &METALINKS)],
         _ => &[],
     }
 }
@@ -539,6 +563,9 @@ fn turn_off(id: &str) -> Result<()> {
             for (kind, _, extensions) in kinds(id) {
                 withdraw(kind, extensions);
             }
+            if id == "downloads" && magnet_is_ours() {
+                erase_tree(MAGNET);
+            }
             if id == "browser" {
                 erase(REGISTERED, &browser_name());
                 erase_tree(&browser_key());
@@ -716,6 +743,9 @@ mod tests {
         // Draw edit verb and Terminal context menu are registered.
         assert!(read(IMAGE_EDIT, "").is_some_and(|v| v.to_lowercase().contains("draw.exe")));
         assert!(read(&format!(r"{TERMINAL_DIR_BG}\command"), "").is_some());
+        // Magnet links and Metalinks open Downloads.
+        assert!(read(&format!(r"{MAGNET}\shell\open\command"), "").is_some_and(|c| c.to_lowercase().contains("downloads")), "magnet");
+        assert!(read(&format!(r"{CLASSES}\.meta4\OpenWithProgids"), &progid("Metalink")).is_some());
 
         // One of them goes, and the rest stays.
         let some: BTreeSet<_> = all.iter().copied().filter(|id| !["lock", "viewer", "draw", "terminal"].contains(id)).collect();
@@ -759,6 +789,15 @@ mod tests {
         write(DESKTOP, SAVER[0], "theirs.scr").unwrap();
         apply(&root, &BTreeSet::new()).unwrap();
         assert_eq!(read(DESKTOP, SAVER[0]).as_deref(), Some("theirs.scr"));
+
+        // Our magnet key goes with Downloads; another program's is never taken or removed.
+        assert_eq!(read(MAGNET, ""), None);
+        write(&format!(r"{MAGNET}\shell\open\command"), "", "other.exe \"%1\"").unwrap();
+        apply(&root, &all).unwrap();
+        assert_eq!(read(&format!(r"{MAGNET}\shell\open\command"), "").as_deref(), Some("other.exe \"%1\""));
+        apply(&root, &BTreeSet::new()).unwrap();
+        assert_eq!(read(&format!(r"{MAGNET}\shell\open\command"), "").as_deref(), Some("other.exe \"%1\""));
+        erase_tree(MAGNET);
 
         // Without what was noted, ours leaves all the same.
         apply(&root, &all).unwrap();
