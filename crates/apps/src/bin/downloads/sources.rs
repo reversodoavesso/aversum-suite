@@ -58,6 +58,8 @@ pub struct Source {
     /// Only a feed has a name here: that of a site is in its definition.
     pub name: String,
     pub feed: bool,
+    /// Feed format: empty / `"torznab"` for Torznab API, `"rss"` for generic RSS/Atom feed.
+    pub feed_kind: String,
     pub off: bool,
     /// Empty is whichever address of the definition answers.
     pub address: String,
@@ -104,19 +106,76 @@ impl Source {
     }
 }
 
+/// When to attach the user's saved public trackers to public magnets and torrents.
+/// Private torrents never receive extra trackers regardless of this policy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrackerPolicy {
+    /// Attach public trackers to every public magnet/torrent (matches original behavior).
+    #[default]
+    Always,
+    /// Attach public trackers only when a public magnet/torrent carries none of its own.
+    WhenMissing,
+    /// Do not attach extra trackers automatically.
+    Never,
+}
+
+impl TrackerPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::WhenMissing => "when-missing",
+            Self::Never => "never",
+        }
+    }
+}
+
+/// Twenty classic public trackers used by default for users who have not customized their list.
+pub const DEFAULT_TRACKERS: [&str; 20] = [
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "udp://opentracker.io:6969/announce",
+    "udp://tracker.bittor.pw:1337/announce",
+    "udp://tracker.cyberia.is:6969/announce",
+    "udp://retracker01-msk-virt.corbina.net:80/announce",
+    "udp://tracker1.bt.moack.co.kr:80/announce",
+    "udp://tracker.theoks.net:6969/announce",
+    "udp://movies.zsw.ca:6969/announce",
+    "udp://tracker.filemail.com:6969/announce",
+    "https://tracker.tamersunion.org:443/announce",
+    "http://tracker.opentrackr.org:1337/announce",
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Kept {
     pub sources: Vec<Source>,
     pub trackers: Vec<String>,
+    pub tracker_policy: TrackerPolicy,
 }
 
 impl Default for Kept {
     /// Trackers that anybody may use.
     fn default() -> Self {
-        let trackers = ["udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce", "udp://tracker.torrent.eu.org:451/announce", "udp://exodus.desync.com:6969/announce"];
-        Self { sources: Vec::new(), trackers: trackers.map(String::from).to_vec() }
+        Self {
+            sources: Vec::new(),
+            trackers: DEFAULT_TRACKERS.map(String::from).to_vec(),
+            tracker_policy: TrackerPolicy::default(),
+        }
     }
+}
+
+/// Redacts credentials or secret query parameters from a URL before exposing it in UI, MCP, or logs.
+pub fn redact_url(raw: &str) -> String {
+    suite::door::redact_text(raw)
 }
 
 /// Reads the lines of the user. `Err` has the first that is no tracker.
@@ -142,8 +201,12 @@ fn good_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') && !id.starts_with("feed-")
 }
 
-fn compiled(text: &str) -> Result<CompiledDefinition, String> {
-    let def = CompiledDefinition::compile(text.trim_start_matches('\u{feff}')).map_err(|e| e.first().map(|d| tf!("linha {}: {}", d.line, d.message)).unwrap_or_default())?;
+pub(crate) fn compiled(text: &str) -> Result<CompiledDefinition, String> {
+    let def = CompiledDefinition::compile(text.trim_start_matches('\u{feff}')).map_err(|e| e.first().map(|d| {
+        // Which key, or "required key is missing" leaves the writer guessing.
+        let what = if d.path.is_empty() { d.message.clone() } else { format!("{}: {}", d.path, d.message) };
+        tf!("linha {}: {}", d.line, what)
+    }).unwrap_or_default())?;
     if !good_id(&def.definition.id) {
         return Err(t!("falta um nome válido em \"id\"").into());
     }
@@ -179,6 +242,48 @@ fn read(path: &Path) -> Result<(String, CompiledDefinition), String> {
     let text = fs::read_to_string(path).map_err(|_| t!("o arquivo não pôde ser lido").to_owned())?;
     let def = compiled(&text)?;
     Ok((text, def))
+}
+
+/// Validates and installs a Cardigann YAML definition from inline text.
+pub fn import_yaml(text: &str) -> Result<(String, String, &'static str), String> {
+    if text.len() as u64 > LONGEST {
+        return Err("definition exceeds 1 MB limit".into());
+    }
+    let def = compiled(text)?;
+    let id = def.definition.id.clone();
+    if is_ours(&id) {
+        return Err(format!("cannot overwrite built-in source {id}"));
+    }
+    let name = def.definition.name.clone();
+    let privacy = match def.definition.privacy {
+        Some(Privacy::Private) => "private",
+        Some(Privacy::SemiPrivate) => "semi-private",
+        _ => "public",
+    };
+    let to = folder().join(format!("{id}.yml"));
+    apps::write_whole(&to, text).map_err(|e| e.to_string())?;
+    Ok((id, name, privacy))
+}
+
+/// Validates and installs a single local `.yml`/`.yaml` definition file.
+pub fn import_one_path(path: &Path) -> Result<(String, String, &'static str), String> {
+    if !is_definition(path) {
+        return Err("definition file must end in .yml or .yaml".into());
+    }
+    let (text, def) = read(path)?;
+    let id = def.definition.id.clone();
+    if is_ours(&id) {
+        return Err(format!("cannot overwrite built-in source {id}"));
+    }
+    let name = def.definition.name.clone();
+    let privacy = match def.definition.privacy {
+        Some(Privacy::Private) => "private",
+        Some(Privacy::SemiPrivate) => "semi-private",
+        _ => "public",
+    };
+    let to = folder().join(format!("{id}.yml"));
+    apps::write_whole(&to, &text).map_err(|e| e.to_string())?;
+    Ok((id, name, privacy))
 }
 
 /// Copies definitions into the suite's folder: how many came, and why the others did not. A folder stands for the definitions in it. Blocks.

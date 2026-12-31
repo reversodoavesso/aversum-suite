@@ -85,6 +85,32 @@ impl Command {
         self
     }
 
+    /// MCP tool annotations derived from this command's risk level.
+    pub fn mcp_annotations(&self) -> Value {
+        match self.risk {
+            Risk::Read => serde_json::json!({
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "openWorldHint": false
+            }),
+            Risk::Change => serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": false
+            }),
+            Risk::Reaches(_) => serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": true
+            }),
+            Risk::Destructive(_) => serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "openWorldHint": false
+            }),
+        }
+    }
+
     /// Emits a machine-readable JSON Schema description of this command and its parameters.
     pub fn schema(&self) -> Value {
         let risk = match self.risk {
@@ -101,6 +127,7 @@ impl Command {
             "private": self.private,
             "each_time": self.each,
             "shortcut": (!self.shortcut.is_empty()).then_some(self.shortcut),
+            "annotations": self.mcp_annotations(),
             "parameters": parameters,
         })
     }
@@ -160,7 +187,7 @@ pub(crate) fn packed(name: &str, with: Value) -> Value {
 }
 
 /// Infers a JSON Schema fragment from a command's example JSON literal.
-fn infer_schema(example: &str) -> Value {
+pub fn infer_schema(example: &str) -> Value {
     fn type_of(v: &Value) -> Value {
         match v {
             Value::Null => serde_json::json!({ "type": "null" }),

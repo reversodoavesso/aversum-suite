@@ -162,7 +162,7 @@ foreach ($editor in $Editors) {
             if ($restored.$field.Count -ne $initial) { throw "$editor undo failed" }
         }
         Set-TestAccess $false $true
-        Invoke-TestTool screenshot $target 'off:'
+        Invoke-TestTool screenshot $target '"kind":"off"'
     } finally {
         if ($agent) { $agent.StandardInput.Close(); [void]$agent.WaitForExit(3000); $agent.Dispose() }
         if ($app) {

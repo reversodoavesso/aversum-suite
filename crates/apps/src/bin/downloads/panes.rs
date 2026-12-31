@@ -221,7 +221,7 @@ impl Downloads {
         let head = h_flex().flex_wrap().gap(space::SM)
             .child(div().flex_1().child(section_label(tn!(s.asks.len(), "{on} de 1 fonte ligada", "{on} de {} fontes ligadas", s.asks.len()), cx)))
             .child(Button::new("test-all", t!("Testar as ligadas")).disabled(on == 0 || !s.testing.is_empty()).on_click(press(cx, Act::TestAll)))
-            .child(Button::new("trackers", t!("Rastreadores")).on_click(press(cx, Act::Trackers)))
+            .child(Button::new("trackers", t!("Rastreadores")).on_click(press(cx, Act::OpenTrackers)))
             .child(Button::new("new-feed", t!("Adicionar endereço")).on_click(press(cx, Act::NewFeed)))
             .child(Button::new("import", t!("Importar definições")).kind(ButtonKind::Primary).on_click(press(cx, Act::Import)));
         let list = uniform_list("sources", s.asks.len(), cx.processor(|this: &mut Self, range: std::ops::Range<usize>, _, cx| {

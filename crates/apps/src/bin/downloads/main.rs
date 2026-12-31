@@ -104,14 +104,52 @@ acts! {
     Import,
     NewFeed,
     Forget { id: String },
-    Trackers,
+    OpenTrackers,
     SaveTrackers,
+    /// MCP commands for trackers and sources.
+    Trackers,
+    TrackersSet {
+        mode: String,
+        #[serde(default)]
+        trackers: Vec<String>,
+        #[serde(default)]
+        policy: Option<sources::TrackerPolicy>,
+    },
+    TrackersFetch {
+        #[serde(default)]
+        lists: Vec<String>,
+        #[serde(default = "default_true")]
+        save: bool,
+    },
+    TrackersTest {
+        #[serde(default)]
+        trackers: Vec<String>,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Sources,
+    SourcesImport {
+        #[serde(default)]
+        yaml: Option<String>,
+        #[serde(default)]
+        path: Option<PathBuf>,
+    },
+    SourcesAddFeed {
+        name: String,
+        url: String,
+        #[serde(default)]
+        kind: Option<String>,
+    },
     /// Offers a file or a folder of the user's to others.
     Give { folder: bool },
     CopyLink { id: String },
     SaveFile { id: String },
     Near { id: String },
     Accept { on: bool },
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// The file of the list.
@@ -532,7 +570,11 @@ impl Downloads {
         };
         let Wish { from, into, private, sort } = wish;
         self.looking += 1;
-        let trackers = if private { Vec::new() } else { self.seek.kept.trackers.clone() };
+        let has_existing = match &from {
+            torrent::Given::Text(m) if m.starts_with("magnet:") => trackers::magnet_has_trackers(m),
+            _ => false,
+        };
+        let trackers = trackers::extra_for_policy(self.seek.kept.tracker_policy, has_existing, &self.seek.kept.trackers, private);
         job(cx, move || engine.look(from, &trackers), move |this, read, cx| {
             this.looking -= 1;
             match read {
@@ -905,7 +947,7 @@ impl Downloads {
         let folder = into.unwrap_or_else(|| self.kept.place(&sort));
         let name = found.name.clone();
         let main = chosen.iter().max_by_key(|i| found.files[**i].1).map(|i| PathBuf::from(&found.files[*i].0));
-        let trackers = self.seek.kept.trackers.clone();
+        let trackers = trackers::extra_for_policy(self.seek.kept.tracker_policy, false, &self.seek.kept.trackers, found.private);
         job(cx, move || engine.add(found, chosen, &folder, &trackers).map(|id| (id, player().is_some())), move |this, begun, cx| {
             match begun {
                 Ok((id, player)) => {
@@ -997,7 +1039,7 @@ impl Part for Downloads {
         .moves(&["open", "mark", "fold", "all", "take", "drop", "show", "start", "pick", "watch", "folder", "prefs", "notices", "stay"])
         // Where the search goes, with which account, and what of the user's others get: only the user's hand.
         .own(&["sort", "into", "always", "next", "among", "sort-folder", "sort-back", "sort-forget", "sort-each", "sort-new", "go", "find", "halt", "kind", "size", "from", "order", "alive", "get", "page", "site", "faults", "source", "back", "use", "address", "set", "unset", "save", "test", "test-all",
-            "picture", "answer", "import", "new-feed", "forget", "trackers", "save-trackers", "give", "copy-link", "save-file", "near", "accept"])
+            "picture", "answer", "import", "new-feed", "forget", "open-trackers", "save-trackers", "give", "copy-link", "save-file", "near", "accept"])
         .commands(&[
             Command::read("list", "Lists the downloads, with how far each one is"),
             Command::reaches("add", "Downloads an address, or reads a magnet link or a .torrent file so that the user chooses its files", m!("O endereço será acessado e o arquivo dele baixado.")).with(r#"{"address":"https://example.com/file.zip"}"#),
@@ -1008,6 +1050,13 @@ impl Part for Downloads {
             Command::change("clear", "Takes what is ready off the list and keeps the files"),
             Command::change("limit", "Limits the speed: 0 none, then 1, 2, 5, 10 and 25 MB/s").with("0"),
             Command::reaches("share", "For how long torrents that ended are sent to others: 0 not at all, 1 until as much was sent as was taken, 2 always", m!("Os torrents baixados podem ser enviados a outras pessoas.")).with("0"),
+            Command::read("trackers", "Lists saved public trackers, attachment policy, and available curated tracker lists"),
+            Command::change("trackers-set", "Updates public trackers (mode: merge, replace, or remove) and optional attachment policy (always, when-missing, never). Rejects local/private addresses").with(r#"{"mode":"merge","trackers":["udp://tracker.opentrackr.org:1337/announce"],"policy":"always"}"#),
+            Command::reaches("trackers-fetch", "Fetches curated public tracker lists from the internet and merges valid public trackers into the saved list", m!("Buscar listas públicas de rastreadores na internet e mesclar à sua lista?")).with(r#"{"lists":["ngosang-best"],"save":true}"#),
+            Command::read("trackers-test", "Probes public tracker reachability and latency without altering the saved list. Omit trackers to test the saved list").with(r#"{"trackers":["udp://tracker.opentrackr.org:1337/announce"],"timeout_ms":2500}"#),
+            Command::read("sources", "Lists configured search sources, their type, privacy, and health status without secrets"),
+            Command::change("sources-import", "Imports a Cardigann YAML definition from inline `yaml` text or a local `.yml`/`.yaml` `path` with safe id validation").with(r#"{"yaml":"id: example\nname: Example\ndescription: An example public site\nlanguage: en-US\ntype: public\nencoding: UTF-8\nlinks:\n  - https://example.com/\ncaps:\n  categorymappings:\n    - {id: 1, cat: Other, desc: Other, default: true}\n  modes:\n    search: [q]\nsearch:\n  paths:\n    - path: /\n  rows:\n    selector: tr\n  fields:\n    title:\n      selector: a\n    download:\n      selector: a\n      attribute: href\n    size:\n      selector: td.size\n    seeders:\n      selector: td.seeders\n"}"#),
+            Command::reaches("sources-add-feed", "Adds an external public Torznab or RSS/Atom feed as a search source", m!("Adicionar este endereço externo como fonte de busca?")).with(r#"{"name":"Public Feed","url":"https://example.com/torznab/api","kind":"torznab"}"#),
         ])
         .built();
 
@@ -1098,7 +1147,189 @@ impl Part for Downloads {
         match act {
             Act::Erase { id } => self.items.iter().find(|i| i.id == *id).map(|i| vec![i.name.clone()]).ok_or_else(|| Refusal::Unknown(id.clone())),
             Act::Share(which) => SHARES.get(*which).map(|s| vec![lang::say(s).to_owned()]).ok_or_else(|| Refusal::Unknown(which.to_string())),
+            Act::TrackersFetch { lists, .. } => {
+                if lists.is_empty() {
+                    return Ok(vec![format!("{} ({})", trackers::CURATED_LISTS[0].id, trackers::CURATED_LISTS[0].url)]);
+                }
+                let mut shown = Vec::new();
+                for id in lists {
+                    let Some(c) = trackers::CURATED_LISTS.iter().find(|c| c.id == id) else {
+                        let valid = trackers::CURATED_LISTS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ");
+                        return Err(Refusal::Wrong(format!("unknown curated tracker list '{id}'. Available: {valid}")));
+                    };
+                    shown.push(format!("{} ({})", c.id, c.url));
+                }
+                Ok(shown)
+            }
+            Act::SourcesAddFeed { name, url, kind } => {
+                let parsed = url::Url::parse(url.trim()).ok().filter(|u| net::is_outside(u))
+                    .ok_or_else(|| Refusal::Wrong("url must be a valid public http(s) address outside the local network".into()))?;
+                if let Some(k) = kind.as_deref() && !matches!(k, "torznab" | "rss") {
+                    return Err(Refusal::Wrong("kind must be 'torznab' or 'rss'".into()));
+                }
+                let label = if name.trim().is_empty() { parsed.host_str().unwrap_or("feed").to_owned() } else { name.trim().to_owned() };
+                Ok(vec![label, sources::redact_url(parsed.as_str())])
+            }
             _ => Ok(Vec::new()),
+        }
+    }
+
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        match act {
+            Act::TrackersTest { trackers: list, timeout_ms } => {
+                let to_test = if list.is_empty() { self.seek.kept.trackers.clone() } else { list };
+                let is_alone = alone();
+                Some(Box::new(move || {
+                    if to_test.len() > trackers::MAX_TEST_BATCH {
+                        return Err(Refusal::Wrong(format!("too many trackers to test at once (max {})", trackers::MAX_TEST_BATCH)));
+                    }
+                    let results = trackers::probe_trackers(&to_test, timeout_ms.unwrap_or(2500), is_alone);
+                    let alive = results.iter().filter(|r| r.alive).count();
+                    let dead = results.len().saturating_sub(alive);
+                    Ok(serde_json::json!({
+                        "tested": results.len(),
+                        "alive": alive,
+                        "dead": dead,
+                        "results": results,
+                    }))
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    fn background_obey(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<Outcome>> {
+        match act {
+            Act::TrackersSet { mode, trackers: incoming, policy } => {
+                let mut next = self.seek.kept.clone();
+                let res = self.apply_trackers_set(&mut next, &mode, &incoming, policy);
+                let (updated, payload) = match res {
+                    Ok(payload) => (next, payload),
+                    Err(e) => return Some(cx.spawn(async move |_, _| Err(e))),
+                };
+                self.seek.kept = updated.clone();
+                self.sync_trackers_pane(window, cx);
+                self.keep();
+                cx.notify();
+                Some(cx.spawn(async move |_, cx| {
+                    cx.background_executor().spawn(async move { suite::keep(seek::KEPT, &updated); }).await;
+                    Ok(payload)
+                }))
+            }
+            Act::TrackersFetch { lists, save } => {
+                let is_alone = alone();
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    let fetched = cx.background_executor().spawn(async move { trackers::fetch_curated(&lists, is_alone) }).await
+                        .map_err(Refusal::Failed)?;
+                    let merged = this.update_in(cx, |this, window, cx| {
+                        let (merged, added) = trackers::merge_trackers(&this.seek.kept.trackers, &fetched.trackers, trackers::MAX_TRACKERS);
+                        let snapshot = if save {
+                            this.seek.kept.trackers = merged.clone();
+                            this.sync_trackers_pane(window, cx);
+                            this.keep();
+                            cx.notify();
+                            Some(this.seek.kept.clone())
+                        } else {
+                            None
+                        };
+                        (merged, added, snapshot)
+                    }).map_err(|_| Refusal::Failed("window closed".into()))?;
+                    if let Some(kept) = merged.2 {
+                        cx.background_executor().spawn(async move { suite::keep(seek::KEPT, &kept); }).await;
+                    }
+                    Ok(serde_json::json!({
+                        "lists": fetched.lists,
+                        "added": merged.1,
+                        "total": merged.0.len(),
+                        "saved": save,
+                        "errors": fetched.errors,
+                        "trackers": merged.0,
+                    }))
+                });
+                Some(task)
+            }
+            Act::SourcesImport { yaml, path } => {
+                let task = cx.spawn(async move |this, cx| {
+                    let imported = cx.background_executor().spawn(async move {
+                        let meta = match (yaml, path) {
+                            (Some(text), _) if !text.trim().is_empty() => sources::import_yaml(&text),
+                            (_, Some(p)) => sources::import_one_path(&p),
+                            _ => return Err(Refusal::Wrong("provide either `yaml` text or a local `.yml`/`.yaml` `path`".into())),
+                        }.map_err(Refusal::Wrong)?;
+                        let defs = sources::load();
+                        Ok::<_, Refusal>((meta, defs))
+                    }).await?;
+                    let ((id, name, privacy), defs) = imported;
+                    this.update(cx, |this, cx| {
+                        if let Ok(mut all) = this.seek.sessions.lock() {
+                            all.clear();
+                        }
+                        this.seek.defs = defs;
+                        this.seek.sort_out();
+                        cx.notify();
+                    }).map_err(|_| Refusal::Failed("window closed".into()))?;
+                    Ok(serde_json::json!({
+                        "imported": true,
+                        "id": id,
+                        "name": name,
+                        "privacy": privacy,
+                    }))
+                });
+                Some(task)
+            }
+            Act::SourcesAddFeed { name, url, kind } => {
+                let is_alone = alone();
+                let task = cx.spawn(async move |this, cx| {
+                    let checked = cx.background_executor().spawn(async move {
+                        let parsed = url::Url::parse(url.trim()).ok().filter(|u| net::is_outside(u))
+                            .ok_or_else(|| Refusal::Wrong("url must be a valid public http(s) address outside the local network".into()))?;
+                        if !is_alone && trackers::leads_home(&parsed) {
+                            return Err(Refusal::Wrong("url resolves to a local or private network address".into()));
+                        }
+                        let feed_kind = match kind.as_deref().unwrap_or("torznab") {
+                            "torznab" => "torznab",
+                            "rss" => "rss",
+                            _ => return Err(Refusal::Wrong("kind must be 'torznab' or 'rss'".into())),
+                        };
+                        let label = if name.trim().is_empty() {
+                            parsed.host_str().unwrap_or("feed").to_owned()
+                        } else {
+                            name.trim().to_owned()
+                        };
+                        Ok::<_, Refusal>((label, parsed.to_string(), feed_kind.to_owned()))
+                    }).await?;
+                    let (label, clean_addr, feed_kind) = checked;
+                    let (id, kept) = this.update(cx, |this, cx| {
+                        let n = this.seek.kept.sources.iter()
+                            .filter_map(|s| s.id.strip_prefix("feed-")?.parse::<u32>().ok())
+                            .max()
+                            .unwrap_or(0) + 1;
+                        let id = format!("feed-{n}");
+                        this.seek.put(sources::Source {
+                            id: id.clone(),
+                            name: label.clone(),
+                            feed: true,
+                            feed_kind: feed_kind.clone(),
+                            off: false,
+                            address: clean_addr.clone(),
+                            ..sources::Source::default()
+                        });
+                        this.keep();
+                        cx.notify();
+                        (id, this.seek.kept.clone())
+                    }).map_err(|_| Refusal::Failed("window closed".into()))?;
+                    cx.background_executor().spawn(async move { suite::keep(seek::KEPT, &kept); }).await;
+                    Ok(serde_json::json!({
+                        "id": id,
+                        "name": label,
+                        "url": sources::redact_url(&clean_addr),
+                        "kind": feed_kind,
+                        "enabled": true,
+                    }))
+                });
+                Some(task)
+            }
+            _ => None,
         }
     }
 
@@ -1310,6 +1541,12 @@ mod tests {
     #[test]
     fn the_declaration_fits_the_actions() {
         (suite::Entry::of::<Downloads>().check)().unwrap();
+    }
+
+    #[test]
+    fn the_advertised_import_example_is_a_valid_definition() {
+        let example: serde_json::Value = serde_json::from_str(Downloads::INFO.command("sources-import").unwrap().example).unwrap();
+        sources::compiled(example["yaml"].as_str().unwrap()).unwrap();
     }
 
     #[test]

@@ -136,10 +136,18 @@ impl<P: Part> Host<P> {
         if command.allows(Caller::Program) {
             if !P::INFO.closed && matches!(command.risk, Risk::Read)
                 && !order.is_late()
-                && let Some(job) = self.part.read(cx).background_read(act)
+                && let Some(job) = self.part.read(cx).background_read(act.clone())
             {
                 if let Some((_, _, reply)) = order.begin() {
                     cx.background_spawn(async move { reply.give(job()) }).detach();
+                }
+                return;
+            }
+            if !P::INFO.closed && !order.is_late()
+                && let Some(task) = self.part.update(cx, |part, cx| part.background_obey(act, window, cx))
+            {
+                if let Some((_, _, reply)) = order.begin() {
+                    cx.spawn(async move |_, _| reply.give(task.await)).detach();
                 }
                 return;
             }
@@ -211,6 +219,15 @@ impl<P: Part> Host<P> {
             return order.refuse(changed());
         }
         self.consent.allow(command, about, answer == Answer::Always);
+        if !order.is_late()
+            && let Ok(act) = P::read(packed(&order.name, order.with.clone()))
+            && let Some(task) = self.part.update(cx, |part, cx| part.background_obey(act, window, cx))
+        {
+            if let Some((_, _, reply)) = order.begin() {
+                cx.spawn(async move |_, _| reply.give(task.await)).detach();
+            }
+            return;
+        }
         order.settle(|name, with| self.part.update(cx, |part, cx| part.obey(name, with, window, cx)));
     }
 

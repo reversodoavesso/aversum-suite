@@ -32,8 +32,8 @@ use crate::{
 
 /// The form of the messages. One end that speaks another is refused.
 const VERSION: u64 = 1;
-/// How long an app may take to start on a request.
-const ANSWER: Duration = Duration::from_secs(10);
+/// How long an app may take to answer a command before timing out.
+const ANSWER: Duration = Duration::from_secs(30);
 /// How long a question stays on screen. No answer means no.
 pub(crate) const QUESTION: Duration = Duration::from_secs(120);
 const LOG_SIZE: u64 = 256 * 1024;
@@ -115,9 +115,20 @@ fn list(info: &Info, allowed: Allowed) -> Value {
             Risk::Reaches(_) => "reaches",
             Risk::Destructive(_) => "destructive",
         };
-        let mut one = json!({ "name": c.name, "about": c.about, "level": level });
+        let mut one = json!({
+            "name": c.name,
+            "about": c.about,
+            "level": level,
+            "private": c.private,
+            "eachTime": c.each,
+            "inputSchema": crate::act::infer_schema(c.example),
+            "annotations": c.mcp_annotations(),
+        });
         if !c.example.is_empty() {
             one["example"] = serde_json::from_str(c.example).unwrap_or_default();
+        }
+        if !c.shortcut.is_empty() {
+            one["shortcut"] = c.shortcut.into();
         }
         if let Err(No(kind, _)) = pass(info, c.name, allowed) {
             one["refused"] = kind.into();
@@ -285,13 +296,71 @@ pub struct Entry {
     pub refused: Option<String>,
 }
 
-/// Enough to know which thing it was about, and not a copy of what was written in it.
+/// Whether a key name is likely to hold a secret that must never appear in logs or agent replies.
+pub fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    ["password", "passwd", "passphrase", "secret", "token", "apikey", "api_key", "cookie", "authorization", "credential", "passkey", "proxy_pass", "proxy_user", "2fa", "pin"]
+        .iter()
+        .any(|needle| lower == *needle || lower.contains(needle))
+}
+
+/// Redacts credentials embedded in URL userinfo (`scheme://user:pass@host`) or sensitive query params.
+pub fn redact_text(text: &str) -> String {
+    let mut out = text.to_owned();
+    // Redact userinfo in any http/https/socks/udp URL segment.
+    let mut cursor = 0;
+    while let Some(pos) = out[cursor..].find("://") {
+        let start = cursor + pos + 3;
+        let end = out[start..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']')).map_or(out.len(), |i| start + i);
+        let segment = &out[start..end];
+        let authority_end = segment.find(['/', '?', '#']).unwrap_or(segment.len());
+        let authority = &segment[..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            let replaced = format!("[redacted]{}", &segment[at..]);
+            out.replace_range(start..end, &replaced);
+            cursor = start + replaced.len();
+        } else {
+            cursor = end;
+        }
+    }
+    // Redact sensitive query parameters (`apikey=...`, `token=...`, `password=...`, etc.).
+    let sensitive = ["apikey=", "api_key=", "token=", "password=", "pass=", "secret=", "passkey=", "auth=", "cookie="];
+    for needle in sensitive {
+        let mut from = 0;
+        loop {
+            let lower = out[from..].to_ascii_lowercase();
+            let Some(rel) = lower.find(needle) else { break };
+            let key_start = from + rel;
+            let boundary_ok = key_start == 0 || matches!(out.as_bytes()[key_start - 1], b'?' | b'&' | b';' | b' ');
+            let val_start = key_start + needle.len();
+            if boundary_ok {
+                let val_end = out[val_start..].find(|c: char| c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'')).map_or(out.len(), |i| val_start + i);
+                out.replace_range(val_start..val_end, "[redacted]");
+                from = val_start + "[redacted]".len();
+            } else {
+                from = val_start;
+            }
+        }
+    }
+    out
+}
+
+/// Enough to know which thing it was about, and not a copy of what was written in it. Secrets are redacted.
 fn short(with: &Value) -> String {
     const MOST: usize = 40;
-    let cut = |text: String| if text.chars().count() > MOST { text.chars().take(MOST).chain(['…']).collect() } else { text };
+    let cut = |text: String| {
+        let clean = redact_text(&text);
+        if clean.chars().count() > MOST { clean.chars().take(MOST).chain(['…']).collect() } else { clean }
+    };
     match with {
         Value::Null => String::new(),
-        Value::Object(all) => all.iter().map(|(k, v)| format!("{k}: {}", cut(v.as_str().map_or_else(|| v.to_string(), String::from)))).collect::<Vec<_>>().join(", "),
+        Value::Object(all) => all.iter().map(|(k, v)| {
+            if is_secret_key(k) {
+                format!("{k}: [redacted]")
+            } else {
+                format!("{k}: {}", cut(v.as_str().map_or_else(|| v.to_string(), String::from)))
+            }
+        }).collect::<Vec<_>>().join(", "),
         Value::String(text) => cut(text.clone()),
         other => cut(other.to_string()),
     }
@@ -412,5 +481,8 @@ mod tests {
     fn the_log_keeps_no_copy_of_a_text() {
         assert_eq!(short(&json!({ "id": "a.txt", "text": "x".repeat(500) })), format!("id: a.txt, text: {}…", "x".repeat(40)));
         assert_eq!((short(&Value::Null), short(&json!(0.5))), (String::new(), "0.5".into()));
+        let logged = short(&json!({ "apikey": "supersecret", "url": "https://user:p4ss@example.com/api?apikey=mykey&q=1" }));
+        assert!(!logged.contains("supersecret") && !logged.contains("p4ss") && !logged.contains("mykey"), "{logged}");
+        assert!(logged.contains("[redacted]"), "{logged}");
     }
 }

@@ -119,7 +119,7 @@ impl Seek {
         self.asks.iter().filter(|a| !a.source.off && !a.lacks_login())
     }
 
-    fn sort_out(&mut self) {
+    pub(crate) fn sort_out(&mut self) {
         self.asks = sources::all(&self.defs, &self.kept, &self.sessions);
     }
 
@@ -149,7 +149,7 @@ impl Seek {
     }
 
     /// The settings of `source` in place of those before.
-    fn put(&mut self, source: Source) {
+    pub(crate) fn put(&mut self, source: Source) {
         match self.kept.sources.iter_mut().find(|s| s.id == source.id) {
             Some(old) => *old = source,
             None => self.kept.sources.push(source),
@@ -582,7 +582,7 @@ impl Downloads {
                     });
                 }
             }
-            Act::Trackers => {
+            Act::OpenTrackers => {
                 let text = self.seek.kept.trackers.join("\n");
                 let field = cx.new(|cx| InputState::new(window, cx).placeholder("udp://").rows(12));
                 field.update(cx, |f, cx| f.set_value(text, window, cx));
@@ -598,6 +598,95 @@ impl Downloads {
                     Err(line) => return failed(tf!("Esta linha não é o endereço de um rastreador: {line}")),
                 }
             },
+            Act::Trackers => {
+                let curated: Vec<_> = trackers::CURATED_LISTS.iter().map(|c| serde_json::json!({
+                    "id": c.id,
+                    "label": c.label,
+                    "url": c.url,
+                })).collect();
+                return Ok(serde_json::json!({
+                    "trackers": self.seek.kept.trackers,
+                    "count": self.seek.kept.trackers.len(),
+                    "policy": self.seek.kept.tracker_policy.as_str(),
+                    "default_count": sources::DEFAULT_TRACKERS.len(),
+                    "curated_lists": curated,
+                }));
+            }
+            Act::TrackersSet { mode, trackers: incoming, policy } => {
+                let mut next = self.seek.kept.clone();
+                let payload = self.apply_trackers_set(&mut next, &mode, &incoming, policy)?;
+                self.seek.kept = next;
+                self.sync_trackers_pane(window, cx);
+                self.keep();
+                return Ok(payload);
+            }
+            Act::TrackersTest { trackers: list, timeout_ms } => {
+                let to_test = if list.is_empty() { self.seek.kept.trackers.clone() } else { list };
+                if to_test.len() > trackers::MAX_TEST_BATCH {
+                    return Err(Refusal::Wrong(format!("too many trackers to test at once (max {})", trackers::MAX_TEST_BATCH)));
+                }
+                let results = trackers::probe_trackers(&to_test, timeout_ms.unwrap_or(2500), alone());
+                let alive = results.iter().filter(|r| r.alive).count();
+                let dead = results.len().saturating_sub(alive);
+                return Ok(serde_json::json!({
+                    "tested": results.len(),
+                    "alive": alive,
+                    "dead": dead,
+                    "results": results,
+                }));
+            }
+            Act::Sources => {
+                let list: Vec<_> = self.seek.asks.iter().map(|ask| {
+                    let (kind, privacy, verified, addresses) = match &ask.how {
+                        How::Site(d) => {
+                            let privacy = match d.definition.privacy {
+                                Some(dredgr_engine::definition::Privacy::Private) => "private",
+                                Some(dredgr_engine::definition::Privacy::SemiPrivate) => "semi-private",
+                                _ => "public",
+                            };
+                            let addrs: Vec<String> = ask.source.bases(&d.definition).into_iter().map(|a| sources::redact_url(&a)).collect();
+                            ("site", privacy, sources::is_ours(&ask.source.id), addrs)
+                        }
+                        How::Feed => {
+                            let kind = if ask.source.feed_kind == "rss" { "rss" } else { "torznab" };
+                            let addrs = if ask.source.address.is_empty() { Vec::new() } else { vec![sources::redact_url(&ask.source.address)] };
+                            (kind, "public", false, addrs)
+                        }
+                    };
+                    let health = if self.seek.testing.contains(&ask.source.id) {
+                        serde_json::json!({ "status": "testing" })
+                    } else if ask.lacks_login() {
+                        serde_json::json!({ "status": "needs_login" })
+                    } else {
+                        match self.seek.went.get(&ask.source.id) {
+                            Some(Ok(n)) => serde_json::json!({ "status": "ok", "results": n }),
+                            Some(Err(why)) => serde_json::json!({ "status": "error", "reason": why.text() }),
+                            None => serde_json::json!({ "status": "untested" }),
+                        }
+                    };
+                    serde_json::json!({
+                        "id": ask.source.id,
+                        "name": ask.name,
+                        "kind": kind,
+                        "privacy": privacy,
+                        "verified": verified,
+                        "enabled": !ask.source.off,
+                        "lacks_login": ask.lacks_login(),
+                        "addresses": addresses,
+                        "health": health,
+                    })
+                }).collect();
+                let enabled = list.iter().filter(|s| s["enabled"] == true && s["lacks_login"] == false).count();
+                return Ok(serde_json::json!({
+                    "count": list.len(),
+                    "enabled": enabled,
+                    "sources": list,
+                }));
+            }
+            Act::TrackersFetch { .. } | Act::SourcesImport { .. } | Act::SourcesAddFeed { .. } => {
+                // Handled asynchronously in Part::background_obey so network and disk I/O never block the UI thread.
+                return Err(Refusal::Failed("command requires async execution".into()));
+            }
             Act::Give { folder } => {
                 let asked = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: !folder, prompt: Some(t!("Compartilhar").into()) });
                 cx.spawn(async move |this, cx| if let Some(paths) = chosen(&this, asked, cx).await {
@@ -631,6 +720,56 @@ impl Downloads {
             _ => {}
         }
         done()
+    }
+
+    pub(crate) fn sync_trackers_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Pane::Trackers(field)) = &self.seek.pane {
+            let text = self.seek.kept.trackers.join("\n");
+            field.update(cx, |f, cx| f.set_value(text, window, cx));
+        }
+    }
+
+    pub(crate) fn apply_trackers_set(
+        &self,
+        kept: &mut sources::Kept,
+        mode: &str,
+        incoming: &[String],
+        policy: Option<sources::TrackerPolicy>,
+    ) -> Result<serde_json::Value, Refusal> {
+        let mut added = 0usize;
+        let mut removed = 0usize;
+        match mode {
+            "merge" => {
+                let valid = trackers::validate_public_list(incoming, trackers::MAX_BATCH).map_err(Refusal::Wrong)?;
+                let (merged, count) = trackers::merge_trackers(&kept.trackers, &valid, trackers::MAX_TRACKERS);
+                added = count;
+                kept.trackers = merged;
+            }
+            "replace" => {
+                let valid = trackers::validate_public_list(incoming, trackers::MAX_TRACKERS).map_err(Refusal::Wrong)?;
+                removed = kept.trackers.iter().filter(|t| !valid.contains(t)).count();
+                added = valid.iter().filter(|t| !kept.trackers.contains(t)).count();
+                kept.trackers = valid;
+            }
+            "remove" => {
+                let targets: HashSet<String> = incoming.iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+                let before = kept.trackers.len();
+                kept.trackers.retain(|t| !targets.contains(t));
+                removed = before.saturating_sub(kept.trackers.len());
+            }
+            other => return Err(Refusal::Wrong(format!("mode must be 'merge', 'replace', or 'remove', got '{other}'"))),
+        }
+        if let Some(p) = policy {
+            kept.tracker_policy = p;
+        }
+        Ok(serde_json::json!({
+            "mode": mode,
+            "added": added,
+            "removed": removed,
+            "total": kept.trackers.len(),
+            "policy": kept.tracker_policy.as_str(),
+            "trackers": kept.trackers,
+        }))
     }
 }
 

@@ -58,6 +58,13 @@ downloads.erase destructive
 downloads.clear change
 downloads.limit change
 downloads.share reaches
+downloads.trackers read
+downloads.trackers-set change
+downloads.trackers-fetch reaches
+downloads.trackers-test read
+downloads.sources read
+downloads.sources-import change
+downloads.sources-add-feed reaches
 draw.new change
 draw.open reaches
 draw.size change

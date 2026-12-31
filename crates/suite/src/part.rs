@@ -231,6 +231,12 @@ pub trait Part: Render + EventEmitter<Note> + Sized {
         None
     }
 
+    /// Run an already-authorized command asynchronously without blocking the interface thread.
+    /// When `Some`, the returned task settles the agent's request once it completes.
+    fn background_obey(&mut self, _act: Self::Act, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Task<Outcome>> {
+        None
+    }
+
     /// Asked for by a program.
     fn order(&mut self, name: &str, with: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let command = Self::INFO.command(name).ok_or_else(|| Refusal::Unknown(name.into()))?;

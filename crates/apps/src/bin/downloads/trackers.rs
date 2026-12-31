@@ -1,14 +1,73 @@
 //! The trackers that a torrent brings along. Whoever made it chose them, and the engine asks whatever address is there: what leads into
 //! the user's own network goes. A tracker outside that sends the engine on to an address in there is not caught.
 
-use std::net::ToSocketAddrs;
+use std::{
+    net::{SocketAddr, ToSocketAddrs, UdpSocket},
+    time::{Duration, Instant},
+};
 
+use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::webseed::{past, text};
 
 /// More than this no torrent needs.
 const MOST: usize = 60;
+/// Maximum number of saved trackers accepted via UI/MCP.
+pub const MAX_TRACKERS: usize = 100;
+/// Maximum number of trackers accepted in a single set/merge batch.
+pub const MAX_BATCH: usize = 60;
+/// Maximum number of trackers probed in a single test call.
+pub const MAX_TEST_BATCH: usize = 40;
+/// BEP-15 UDP tracker protocol magic constant.
+const UDP_PROTOCOL_ID: u64 = 0x417_2710_1980;
+/// Maximum size of a fetched curated tracker list (512 KiB).
+const MAX_LIST_BYTES: u64 = 512 * 1024;
+
+/// A curated public tracker list hosted on a known public repository.
+#[derive(Clone, Copy, Debug)]
+pub struct CuratedList {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub url: &'static str,
+}
+
+pub const CURATED_LISTS: &[CuratedList] = &[
+    CuratedList {
+        id: "ngosang-best",
+        label: "ngosang/trackerslist (best)",
+        url: "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
+    },
+    CuratedList {
+        id: "xiu2-best",
+        label: "XIU2/TrackersListCollection (best)",
+        url: "https://raw.githubusercontent.com/XIU2/TrackersListCollection/master/best.txt",
+    },
+    CuratedList {
+        id: "ngosang-udp",
+        label: "ngosang/trackerslist (all UDP)",
+        url: "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_udp.txt",
+    },
+];
+
+/// Health probe result for a single tracker URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerProbe {
+    pub url: String,
+    pub protocol: String,
+    pub alive: bool,
+    pub latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Result of fetching one or more curated public tracker lists.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CuratedFetchResult {
+    pub lists: Vec<String>,
+    pub trackers: Vec<String>,
+    pub errors: Vec<String>,
+}
 
 /// Whether a name leads into the user's own network. One that leads nowhere does not. Blocks.
 pub fn leads_home(to: &Url) -> bool {
@@ -24,6 +83,251 @@ fn may(tracker: &str, look: bool) -> bool {
     // Only of a web address is the number read out of every way to write it.
     let Some(web) = to.host_str().and_then(|h| Url::parse(&format!("http://{h}{}/", to.port().map(|p| format!(":{p}")).unwrap_or_default())).ok()) else { return false };
     matches!(to.scheme(), "http" | "https" | "udp") && crate::net::is_outside(&web) && !(look && leads_home(&web))
+}
+
+/// Whether `tracker` is a valid public tracker URL (`udp`, `http`, or `https`, outside the local network).
+#[allow(dead_code)]
+pub fn is_valid_public(tracker: &str, look: bool) -> bool {
+    may(tracker, look)
+}
+
+/// Validates and deduplicates a list of public tracker URLs, rejecting local/private or malformed entries.
+pub fn validate_public_list(input: &[String], max: usize) -> Result<Vec<String>, String> {
+    if input.len() > max {
+        return Err(format!("too many trackers: {} exceeds limit of {max}", input.len()));
+    }
+    let mut out = Vec::with_capacity(input.len());
+    for raw in input {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !may(trimmed, false) {
+            return Err(format!("invalid or local tracker address: {}", suite::door::redact_text(trimmed)));
+        }
+        if !out.iter().any(|existing: &String| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// Parses plain-text tracker lists (one URL per line, ignoring blank lines and `#` comments) keeping only public entries.
+pub fn parse_public_lines(text: &str, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if may(line, false) && !out.iter().any(|existing: &String| existing == line) {
+            out.push(line.to_owned());
+            if out.len() >= max {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Merges `incoming` trackers into `existing` without duplicates, capped at `max`. Returns `(merged, added_count)`.
+pub fn merge_trackers(existing: &[String], incoming: &[String], max: usize) -> (Vec<String>, usize) {
+    let mut merged = existing.to_vec();
+    let mut added = 0usize;
+    for t in incoming {
+        if merged.len() >= max {
+            break;
+        }
+        if !merged.iter().any(|e| e == t) {
+            merged.push(t.clone());
+            added += 1;
+        }
+    }
+    (merged, added)
+}
+
+/// Selects extra public trackers to attach to a magnet/torrent according to the user's policy.
+/// Private torrents never receive extra trackers.
+pub fn extra_for_policy(policy: crate::sources::TrackerPolicy, has_existing: bool, saved: &[String], private: bool) -> Vec<String> {
+    if private {
+        return Vec::new();
+    }
+    match policy {
+        crate::sources::TrackerPolicy::Always => saved.to_vec(),
+        crate::sources::TrackerPolicy::WhenMissing => if has_existing { Vec::new() } else { saved.to_vec() },
+        crate::sources::TrackerPolicy::Never => Vec::new(),
+    }
+}
+
+/// Whether a magnet link already carries at least one `tr=` tracker parameter.
+pub fn magnet_has_trackers(link: &str) -> bool {
+    Url::parse(link).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "tr" && !v.trim().is_empty()))
+}
+
+/// Fetches curated public tracker lists by id (empty slice defaults to `["ngosang-best"]`).
+pub fn fetch_curated(list_ids: &[String], alone: bool) -> Result<CuratedFetchResult, String> {
+    let selected: Vec<&CuratedList> = if list_ids.is_empty() {
+        vec![&CURATED_LISTS[0]]
+    } else {
+        let mut out = Vec::new();
+        for id in list_ids {
+            let found = CURATED_LISTS.iter().find(|c| c.id == id).ok_or_else(|| {
+                let valid = CURATED_LISTS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ");
+                format!("unknown curated tracker list '{id}'. Available: {valid}")
+            })?;
+            if !out.iter().any(|c: &&CuratedList| c.id == found.id) {
+                out.push(found);
+            }
+        }
+        out
+    };
+    if alone {
+        return Err("offline test mode (DOWNLOADS_ALONE) blocks external tracker list fetches".into());
+    }
+    let (agent, _) = crate::net::outside();
+    fetch_with_agent(&agent, &selected.iter().map(|c| (c.id.to_owned(), c.url.to_owned())).collect::<Vec<_>>())
+}
+
+fn fetch_with_agent(agent: &ureq::Agent, sources: &[(String, String)]) -> Result<CuratedFetchResult, String> {
+    let mut result = CuratedFetchResult::default();
+    for (id, url) in sources {
+        match agent.get(url).call() {
+            Ok(mut resp) if (200..300).contains(&resp.status().as_u16()) => {
+                match resp.body_mut().with_config().limit(MAX_LIST_BYTES).read_to_string() {
+                    Ok(body) => {
+                        let parsed = parse_public_lines(&body, MAX_TRACKERS);
+                        let (merged, _) = merge_trackers(&result.trackers, &parsed, MAX_TRACKERS);
+                        result.trackers = merged;
+                        result.lists.push(id.clone());
+                    }
+                    Err(e) => result.errors.push(format!("{id}: failed to read response ({e})")),
+                }
+            }
+            Ok(resp) => result.errors.push(format!("{id}: HTTP {}", resp.status().as_u16())),
+            Err(e) => result.errors.push(format!("{id}: {e}")),
+        }
+    }
+    if result.lists.is_empty() && !result.errors.is_empty() {
+        return Err(result.errors.join("; "));
+    }
+    Ok(result)
+}
+
+/// Probes a UDP tracker using BEP-15 connect handshake against a pre-validated socket address.
+fn probe_udp_addr(addr: SocketAddr, timeout: Duration) -> Result<u64, String> {
+    let bind_addr = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let socket = UdpSocket::bind(bind_addr).map_err(|e| format!("udp bind failed: {e}"))?;
+    socket.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    socket.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+    let mut tx_bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut tx_bytes);
+    let tx_id = u32::from_be_bytes(tx_bytes);
+    let mut req = [0u8; 16];
+    req[0..8].copy_from_slice(&UDP_PROTOCOL_ID.to_be_bytes());
+    req[8..12].copy_from_slice(&0u32.to_be_bytes());
+    req[12..16].copy_from_slice(&tx_id.to_be_bytes());
+    let started = Instant::now();
+    socket.send_to(&req, addr).map_err(|e| format!("udp send failed: {e}"))?;
+    let mut buf = [0u8; 64];
+    let (n, _) = socket.recv_from(&mut buf).map_err(|e| format!("udp timeout/recv: {e}"))?;
+    if n < 16 {
+        return Err("udp response too short".into());
+    }
+    let action = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
+    let resp_tx = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
+    if action != 0 || resp_tx != tx_id {
+        return Err(format!("unexpected udp reply (action={action})"));
+    }
+    Ok(started.elapsed().as_millis() as u64)
+}
+
+/// Probes an HTTP(S) tracker endpoint with a lightweight reachability check.
+fn probe_http_with_agent(agent: &ureq::Agent, url: &str, timeout: Duration) -> Result<u64, String> {
+    let started = Instant::now();
+    let req = agent.get(url).config().timeout_global(Some(timeout)).build();
+    match req.call() {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            // Trackers commonly reply 200 or 400 (missing info_hash) when alive; 404/410/5xx indicate dead/broken.
+            if matches!(status, 200..=299 | 400 | 403) {
+                Ok(started.elapsed().as_millis() as u64)
+            } else {
+                Err(format!("HTTP {status}"))
+            }
+        }
+        Err(e) => Err(format!("http error: {e}")),
+    }
+}
+
+fn probe_one_public(tracker: &str, timeout: Duration, alone: bool) -> TrackerProbe {
+    let protocol = Url::parse(tracker).map(|u| u.scheme().to_owned()).unwrap_or_else(|_| "unknown".into());
+    let clean_url = suite::door::redact_text(tracker);
+    if !may(tracker, false) {
+        return TrackerProbe {
+            url: clean_url,
+            protocol,
+            alive: false,
+            latency_ms: None,
+            error: Some("blocked: invalid or local network tracker address".into()),
+        };
+    }
+    if alone {
+        return TrackerProbe {
+            url: clean_url,
+            protocol,
+            alive: false,
+            latency_ms: None,
+            error: Some("offline mode (DOWNLOADS_ALONE)".into()),
+        };
+    }
+    let Ok(parsed) = Url::parse(tracker) else {
+        return TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some("invalid URL".into()) };
+    };
+    match parsed.scheme() {
+        "udp" => {
+            let Some(host) = parsed.host_str() else {
+                return TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some("missing host".into()) };
+            };
+            let port = parsed.port().unwrap_or(80);
+            let addrs: Vec<SocketAddr> = match (host, port).to_socket_addrs() {
+                Ok(it) => it.collect(),
+                Err(e) => return TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some(format!("dns error: {e}")) },
+            };
+            if addrs.is_empty() || addrs.iter().any(|a| !crate::net::public(a.ip())) {
+                return TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some("blocked: resolves to non-public address".into()) };
+            }
+            match probe_udp_addr(addrs[0], timeout) {
+                Ok(ms) => TrackerProbe { url: clean_url, protocol, alive: true, latency_ms: Some(ms), error: None },
+                Err(e) => TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some(e) },
+            }
+        }
+        "http" | "https" => {
+            let (agent, proxied) = crate::net::outside();
+            if proxied && leads_home(&parsed) {
+                return TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some("blocked: resolves to non-public address".into()) };
+            }
+            match probe_http_with_agent(&agent, tracker, timeout) {
+                Ok(ms) => TrackerProbe { url: clean_url, protocol, alive: true, latency_ms: Some(ms), error: None },
+                Err(e) => TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some(e) },
+            }
+        }
+        _ => TrackerProbe { url: clean_url, protocol, alive: false, latency_ms: None, error: Some("unsupported protocol".into()) },
+    }
+}
+
+/// Probes tracker health and latency concurrently without modifying saved settings.
+pub fn probe_trackers(trackers: &[String], timeout_ms: u64, alone: bool) -> Vec<TrackerProbe> {
+    let timeout = Duration::from_millis(timeout_ms.clamp(500, 5000));
+    let capped: Vec<String> = trackers.iter().take(MAX_TEST_BATCH).cloned().collect();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = capped.iter().map(|t| s.spawn(move || probe_one_public(t, timeout, alone))).collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| TrackerProbe {
+            url: String::new(),
+            protocol: "unknown".into(),
+            alive: false,
+            latency_ms: None,
+            error: Some("probe panicked".into()),
+        })).collect()
+    })
 }
 
 /// Those that may be asked. With `look` the names are looked up.
@@ -137,5 +441,73 @@ mod tests {
         for bad in [&b""[..], b"d", b"d8:announce", b"d8:announce99:x", b"le"] {
             assert_eq!(of_file(bad.to_vec(), false), None);
         }
+    }
+
+    #[test]
+    fn tracker_policy_and_validation_enforce_safety() {
+        assert!(validate_public_list(&["http://127.0.0.1:80/announce".into()], 10).is_err());
+        assert!(validate_public_list(&["udp://192.168.1.1:6969/announce".into()], 10).is_err());
+        let valid = validate_public_list(&[
+            "udp://tracker.opentrackr.org:1337/announce".into(),
+            "udp://tracker.opentrackr.org:1337/announce".into(),
+            "https://tracker.tamersunion.org:443/announce".into(),
+        ], 10).unwrap();
+        assert_eq!(valid.len(), 2);
+
+        let (merged, added) = merge_trackers(&valid, &["udp://open.stealth.si:80/announce".into(), valid[0].clone()], 10);
+        assert_eq!((merged.len(), added), (3, 1));
+
+        // Private torrents NEVER get extra public trackers under any policy.
+        for policy in [crate::sources::TrackerPolicy::Always, crate::sources::TrackerPolicy::WhenMissing, crate::sources::TrackerPolicy::Never] {
+            assert!(extra_for_policy(policy, false, &merged, true).is_empty());
+        }
+        assert_eq!(extra_for_policy(crate::sources::TrackerPolicy::Always, true, &merged, false).len(), 3);
+        assert!(extra_for_policy(crate::sources::TrackerPolicy::WhenMissing, true, &merged, false).is_empty());
+        assert_eq!(extra_for_policy(crate::sources::TrackerPolicy::WhenMissing, false, &merged, false).len(), 3);
+        assert!(extra_for_policy(crate::sources::TrackerPolicy::Never, false, &merged, false).is_empty());
+    }
+
+    #[test]
+    fn udp_and_http_probes_work_against_local_mock_servers() {
+        // Local UDP BEP-15 mock tracker
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_addr = udp.local_addr().unwrap();
+        let udp_server = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let (n, peer) = udp.recv_from(&mut buf).unwrap();
+            assert_eq!(n, 16);
+            let mut reply = [0u8; 16];
+            reply[0..4].copy_from_slice(&0u32.to_be_bytes());
+            reply[4..8].copy_from_slice(&buf[12..16]);
+            reply[8..16].copy_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+            udp.send_to(&reply, peer).unwrap();
+        });
+        assert!(probe_udp_addr(udp_addr, Duration::from_secs(2)).is_ok());
+        udp_server.join().unwrap();
+
+        // Local HTTP mock server for curated tracker list fetch and HTTP tracker probe
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_addr = tcp.local_addr().unwrap();
+        let http_server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let list_body = "# comment\nudp://tracker.opentrackr.org:1337/announce\nhttp://127.0.0.1/bad\nhttps://tracker.tamersunion.org:443/announce\n";
+            let resp1 = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{list_body}", list_body.len());
+            let resp2 = "HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".to_owned();
+            for resp in [resp1, resp2] {
+                let (mut s, _) = tcp.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let plain_agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        let fetched = fetch_with_agent(&plain_agent, &[("mock".into(), format!("http://{http_addr}/list.txt"))]).unwrap();
+        assert_eq!(fetched.trackers, vec!["udp://tracker.opentrackr.org:1337/announce", "https://tracker.tamersunion.org:443/announce"]);
+        assert!(probe_http_with_agent(&plain_agent, &format!("http://{http_addr}/announce"), Duration::from_secs(2)).is_ok());
+        http_server.join().unwrap();
+
+        // Public probe_trackers strictly rejects local/private addresses without contacting them.
+        let results = probe_trackers(&["udp://127.0.0.1:6969/announce".into(), "http://192.168.0.1/announce".into()], 1000, false);
+        assert!(results.iter().all(|r| !r.alive && r.error.as_deref().is_some_and(|e| e.contains("blocked"))));
     }
 }
