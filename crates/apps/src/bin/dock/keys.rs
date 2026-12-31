@@ -30,6 +30,7 @@ struct Presence {
 struct Keys {
     wanted: Wanted,
     presence: Presence,
+    launcher_hotkey: Option<&'static str>,
     shared: Option<Arc<Shared>>,
     /// Ends the layer when it goes.
     _beat: Task<()>,
@@ -37,6 +38,37 @@ struct Keys {
 }
 
 impl Global for Keys {}
+
+fn publish_status(w: Wanted, p: Presence, hook_active: bool, launcher_hotkey: Option<&'static str>, cx: &App) {
+    let snap = apps::shortcuts::build_snapshot(apps::shortcuts::RuntimeInputs {
+        keys_on: w.keys,
+        switcher_on: w.switcher,
+        snap_on: w.snap,
+        shell_mode: w.shell,
+        hook_active,
+        has_files: p.files,
+        has_capture: p.capture,
+        has_settings: p.settings,
+        has_tasks: p.tasks,
+        launcher_hotkey,
+    });
+    cx.background_executor().spawn(async move { apps::shortcuts::save_snapshot(&snap) }).detach();
+}
+
+/// Records the global launcher hotkey chosen by the dock so Settings can show conflicts/fallbacks.
+pub fn record_launcher_hotkey(hotkey: Option<&'static str>, cx: &mut App) {
+    if cx.has_global::<Keys>() {
+        let (w, p, active) = {
+            let keys = cx.global_mut::<Keys>();
+            keys.launcher_hotkey = hotkey;
+            (keys.wanted, keys.presence, keys.shared.is_some())
+        };
+        publish_status(w, p, active, hotkey, cx);
+    } else if !crate::apart() {
+        let p = Presence::read();
+        publish_status(Wanted::default(), p, false, hotkey, cx);
+    }
+}
 
 /// Our file manager, when it is installed beside the dock.
 fn files() -> Option<PathBuf> {
@@ -107,9 +139,11 @@ pub fn set(wanted: Wanted, cx: &mut App) {
         return;
     }
     if !wanted.keys && !wanted.switcher {
+        let prev_hotkey = cx.try_global::<Keys>().and_then(|k| k.launcher_hotkey);
         if cx.has_global::<Keys>() {
             cx.remove_global::<Keys>();
         }
+        publish_status(wanted, Presence::default(), false, prev_hotkey, cx);
         return;
     }
     let read_presence = cx.background_executor().spawn(async { Presence::read() });
@@ -119,11 +153,15 @@ pub fn set(wanted: Wanted, cx: &mut App) {
             let presence = read_presence.await;
             let _ = cx.update(|cx| {
                 if cx.has_global::<Keys>() {
-                    let keys = cx.global_mut::<Keys>();
-                    keys.presence = presence;
-                    if let Some(shared) = &keys.shared {
-                        tell(shared, keys.wanted, keys.presence);
-                    }
+                    let (w, active, hk) = {
+                        let keys = cx.global_mut::<Keys>();
+                        keys.presence = presence;
+                        if let Some(shared) = &keys.shared {
+                            tell(shared, keys.wanted, keys.presence);
+                        }
+                        (keys.wanted, keys.shared.is_some(), keys.launcher_hotkey)
+                    };
+                    publish_status(w, presence, active, hk, cx);
                 }
             });
         })
@@ -161,10 +199,18 @@ pub fn set(wanted: Wanted, cx: &mut App) {
         while let Some((shared, full)) = reports.next().await {
             cx.update(|cx| {
                 shared.beat(full);
-                let keys = cx.global_mut::<Keys>();
-                if keys.shared.is_none() {
-                    tell(&shared, keys.wanted, keys.presence);
-                    keys.shared = Some(shared);
+                let publish = {
+                    let keys = cx.global_mut::<Keys>();
+                    if keys.shared.is_none() {
+                        tell(&shared, keys.wanted, keys.presence);
+                        keys.shared = Some(shared);
+                        Some((keys.wanted, keys.presence, keys.launcher_hotkey))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((w, p, hk)) = publish {
+                    publish_status(w, p, true, hk, cx);
                 }
             });
             cx.background_executor().timer(Duration::from_millis(HEARTBEAT_EVERY_MS)).await;
@@ -173,16 +219,20 @@ pub fn set(wanted: Wanted, cx: &mut App) {
             }
         }
     });
-    cx.set_global(Keys { wanted, presence: Presence::default(), shared: None, _beat, _posts });
+    cx.set_global(Keys { wanted, presence: Presence::default(), launcher_hotkey: None, shared: None, _beat, _posts });
     cx.spawn(async move |cx| {
         let presence = read_presence.await;
         let _ = cx.update(|cx| {
             if cx.has_global::<Keys>() {
-                let keys = cx.global_mut::<Keys>();
-                keys.presence = presence;
-                if let Some(shared) = &keys.shared {
-                    tell(shared, keys.wanted, keys.presence);
-                }
+                let (w, active, hk) = {
+                    let keys = cx.global_mut::<Keys>();
+                    keys.presence = presence;
+                    if let Some(shared) = &keys.shared {
+                        tell(shared, keys.wanted, keys.presence);
+                    }
+                    (keys.wanted, keys.shared.is_some(), keys.launcher_hotkey)
+                };
+                publish_status(w, presence, active, hk, cx);
             }
         });
     })

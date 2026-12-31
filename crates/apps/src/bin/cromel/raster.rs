@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::{DynamicImage, ImageEncoder, ImageFormat, RgbaImage};
 use std::io::Cursor;
 
 pub(super) fn read(bytes: &[u8]) -> Result<DynamicImage> {
@@ -15,6 +15,23 @@ pub(super) fn read(bytes: &[u8]) -> Result<DynamicImage> {
 pub fn decode(bytes: &[u8]) -> Result<SurfaceDoc> {
     read(bytes)?;
     Ok(SurfaceDoc { raster: Some(STANDARD.encode(bytes).into()), ..Default::default() })
+}
+
+/// Decodes a flattened Adobe Photoshop (`.psd`) RGB/RGBA 8-bit composite into a `SurfaceDoc`.
+pub fn decode_psd(bytes: &[u8]) -> Result<SurfaceDoc> {
+    let psd = creative::psd::decode_psd_composite(bytes)?;
+    let mut png_bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png_bytes).write_image(
+        &psd.rgba,
+        psd.width,
+        psd.height,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(SurfaceDoc {
+        canvas_size: [psd.width, psd.height],
+        raster: Some(STANDARD.encode(&png_bytes).into()),
+        ..Default::default()
+    })
 }
 
 pub fn render(doc: &SurfaceDoc, preview: bool) -> Result<RgbaImage> {

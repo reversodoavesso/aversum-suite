@@ -18,6 +18,7 @@ pub mod history;
 pub mod persistence;
 pub mod plan_edit;
 pub mod project;
+pub mod psd;
 pub mod library;
 pub mod sheet;
 pub mod theme;
@@ -29,9 +30,10 @@ pub use audio_math::{db_to_linear, encode_wav_pcm16, equal_power_pan, linear_to_
 pub use brand::{AppId, AppSpec};
 pub use bridge::{
     AudioDoc, AudioTrack, BrushStroke, CaptionCue, CodexDoc, CodexTable, ColorGrade, DialogueEntry,
-    FloorplanDoc, FloorplanRoom, FloorplanWall, MotionClip, MotionDoc, MotionKeyframe, Point2,
-    SceneCamera, SceneDoc, SceneNode, SurfaceChannels, SurfaceDoc, SurfaceLayer, VectorDoc,
-    VectorPath,
+    FloorplanDoc, FloorplanRoom, FloorplanWall, GradientKind, GradientStop, GradientUnits,
+    MotionClip, MotionDoc, MotionKeyframe, Point2, SceneCamera, SceneDoc, SceneNode,
+    SurfaceChannels, SurfaceDoc, SurfaceLayer, VectorDoc, VectorGradient, VectorImage, VectorPath,
+    VectorText,
 };
 pub use color_math::{Rgb, apply_grade, contrast_ratio, export_cube_lut, passes_wcag_aa};
 pub use formulas::{FormulaError, eval_formula, evaluate_table_row};

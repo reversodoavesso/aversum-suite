@@ -1,6 +1,25 @@
 # Aversum Creative development checkpoint
 
-The working branch is `creative-suite`, based on upstream `2060b2f` (no new commits on `origin/main` at fetch time). Windows development builds use nightly Rust, `--profile fast` and `--release`, and local GPUI shaders (`GPUI_SHADERS_DIR`). A pre-edit safety archive was saved outside the checkout at `../aversum-before-final-pass.tar` (alongside the earlier `../aversum-before-2060b2f.tar`).
+Stages 0–5 describe the earlier `creative-suite` checkpoint, integrated in `c24892d`. See the [suite roadmap](roadmap.md) for subsequent work.
+
+## Visual MCP work in progress
+
+The local changes on top of v0.2.6 add 80 distinct command names in `crates/apps/commands.txt`. Each editor has a `render-preview` entry. The table counts new names, excluding changes to existing command levels. The original count of 81 added lines included the existing `glifora.remove-path` command.
+
+| Editor | Added | Other operations to verify |
+|---|---:|---|
+| Cromel | 11 | Canvas, layers, strokes, shapes, image import, save and batches |
+| Glifora | 19 | Paths, text, gradients, image placement, layer transformations and SVG import |
+| Ignera | 3 | Proposal list and preview generation |
+| Kadrel | 10 | Clip splitting, keyframes, captions and batches |
+| Ondel | 6 | Track edits, audio import and mix analysis |
+| Plandra | 16 | Rooms, walls, openings, fixtures, dimensions, roads and SVG/DXF output |
+| Skendor | 6 | Scene nodes, camera and batches |
+| Tablen | 9 | Columns, row and table removal, sorting, dialogue and batches |
+
+The 37 content-bearing commands require the app and contents switches. These include document and proposal reads, previews, analyses, validation, exports, file saves and all six batch commands. Batch permission applies even when the optional preview is omitted. File saves retain the separate approval check. A requested batch preview is prepared before the edit enters history.
+
+Standalone document previews run on the background executor with a snapshot of the selected document or proposal. Ignera limits staged files to 16 MiB and scales SVGs before allocating the output image. The Windows `screenshot` tool rechecks access after opening the app and targets only the requested process. It fails if the window cannot render itself, since a desktop copy might expose overlapping windows. See the [validation checklist](creative-infrastructure-progress.md#remaining-follow-ups).
 
 ## Infrastructure & editor documentation
 
@@ -41,6 +60,6 @@ The working branch is `creative-suite`, based on upstream `2060b2f` (no new comm
 - No encoded MP4/WebM/MKV video export in Kadrel (exports animated `.gif`, `.png` frame, SRT/WebVTT, and `.cutscene.json`).
 - No PSD or Adobe Illustrator (`.ai`) codecs.
 - Most non-Portuguese translations in `crates/lang/words/*.json` (outside PT-BR, PT-PT, ES, ES-MX, EN/EN-GB, and FR/DE/IT for Stage 1–2/selected Stage 3 keys) use English strings pending native review.
-- `cargo +nightly xtask check`: `Cargo.lock`, `crates/apps/libraries.txt` (919 KB), and `reelioz/LIBRARIES.txt` (630 KB) all pass; `cargo-deny` and `cargo-vet` are not installed globally.
+- The original release check lacked two tools. See the [current follow-ups](creative-infrastructure-progress.md#remaining-follow-ups) before using historical results.
 - MinGW linker emits a non-fatal `.rsrc merge failure: multiple non-default manifests` warning across GPUI binaries. Root cause verified in `crates/apps/build.rs`: it embeds only `ICON` and `VERSIONINFO` (no manifest); the duplicate manifest resource originates upstream in GPUI/MinGW linking.
 - No global installation or Windows registry/theme modification was performed.

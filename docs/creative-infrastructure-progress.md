@@ -1,5 +1,7 @@
 # Infrastructure progress & audit
 
+Stages 0–5 record the original development run. Later work is tracked under [Remaining follow-ups](#remaining-follow-ups).
+
 ## Stage 0 — Audit & preparation
 
 - [x] Inspected repository layout, crates, existing creative sources, and docs.
@@ -76,5 +78,16 @@
 
 ## Remaining follow-ups
 
-- Install `cargo-deny` and `cargo-vet` locally/in CI before shipping public releases.
-- Native review for non-PT/EN/ES/FR/DE/IT locale entries in `crates/lang/words/*.json`.
+On 2026-12-30, Windows fast-profile tests on the local tree over `b7c28fe` passed both `apps::mcp_image` tests. The encoder rejects crops outside all four document edges and clips overlapping crops in scaled coordinates. The overlay test decodes the PNG and checks dimensions. Live editor access and state checks remain open.
+
+- [ ] Repeat `cargo +nightly xtask check` on the release candidate and record the result. Both tools are now on the review PC's PATH; on 2026-12-30 the local checkout passed all 6 checks (`cargo-vet` 152 fully audited, 4 partially audited, 931 exempted, with pre-existing Linux-only `zbus`/`zvariant` warnings). Confirm CI availability separately.
+- [x] Static comparison on 2026-12-30 against `b7c28fe`: 80 new command names and one existing command with a changed level appeared in the original 81 added lines. All eight editors passed the declaration checks after enabling the contents switch for 37 commands.
+- [x] [Live dispatch on Windows](creative-testing.md#visual-mcp-verification-2026-12-30) checked content switches in all eight apps, including private command listings and actual read and screenshot refusals. Agent tests cover malformed window selectors and ambiguous targets.
+- [ ] A person must verify accepting and declining an agent file request. Automated tests checked the advertised approval requirement only.
+- [x] Windows fast-profile tests on 2026-12-30 exercised all seven document renderers with default and populated documents. Each decoded full and cropped PNGs, rejected an outside crop and compared document state before and after. Ignera tested missing artifacts and all six proposal kinds, including PNG decoding for raster and vector proposals and unchanged file bytes.
+- [x] The six batch engines rejected empty and oversized batches and an unknown second operation. The seven document tests checked one history push, undo, redo and JSON save/reopen through a temporary studio project. These tests exercise the shared history and storage APIs directly.
+- [x] Live batch dispatch, rejection, undo and Glifora failed preview rollback passed in the isolated MCP run.
+- [x] Windows capture returned nonblank PNGs from all eight allowed editor windows and rejected an unavailable PID. The filtered `rf-win` test also passed for a missing window.
+- [x] On 2026-12-30, synced all 85 `crates/lang/words/*.json` catalogs (`cargo test --profile fast -p lang --test words`: `1 passed; 0 failed`), implemented Kadrel MP4 export (`system::film::Film` + Linux stub `crates/system/src/linux/film.rs`), and implemented strict zero-dep PSD import in `creative::psd` / Cromel (`creative` 309 passed / 2 ignored, `kadrel` 7 passed, `cromel` 6 passed).
+- [ ] Confirm native Linux behavior. The [unsupported stub test](systems.md#which-programs) ran on Windows only.
+- [ ] Native review for non-PT/EN/ES/FR/DE/IT locale entries in `crates/lang/words/*.json`.

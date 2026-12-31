@@ -19,11 +19,13 @@ program on an X11 screen with no person in front. Nobody has used the programs t
 
 | Runs on both, as written | Windows only |
 |---|---|
-| Calculator, clock, calendar, notes, text editor, drawing, image viewer, fonts, sending to nearby devices, downloads, server for agents | Dock, settings, task manager, administration, setup, lock screen, terminal, browser, camera, recorder, PDF reader, video and music player |
+| Calculator, clock, calendar, notes, text editor, drawing, image viewer, fonts, sending to nearby devices, downloads, server for agents | Dock, settings, task manager, administration, setup, lock screen, terminal, browser, camera, recorder, Documentos (`pdf`), Capture, video and music player |
 
-Those of the second column carry `required-features = ["windows-programs"]` in `crates/apps/Cargo.toml`. The terminal is the nearest to the
-first: its engine has a Unix part, and `shells.rs` and `running.rs` are what is left. The dock, the settings and the administration are about
-Windows itself, and another system needs its own.
+The eight Creative binaries have no `windows-programs` requirement in `crates/apps/Cargo.toml`. The manual Linux workflow runs Creative and document engine tests and the X11 script checks for all eight Creative windows from the current run. MCP window capture (`crates/system/src/linux/window_capture.rs`) and MP4 encoding (`crates/system/src/linux/film.rs`, added on 2026-12-30) return unsupported errors on Linux.
+
+On 2026-12-30 the Windows checkout over `b7c28fe` passed the source portability test (`apps --test portable`), Git Bash syntax validation of `scripts/try-linux.sh` and the standalone Linux capture stub test compiled with Windows rustc. No WSL distribution or Linux Rust target was installed. A native Linux build and X11 screenshots are still required.
+
+Those of the second column carry `required-features = ["windows-programs"]` in `crates/apps/Cargo.toml`. The terminal now includes `#[cfg(unix)]` shell discovery (`shells.rs`) and `/proc/<pid>/stat` process walking (`running.rs`) added on 2026-12-30 (`terminal` 22 passed on Windows); it remains marked Windows-only until verified in a native Linux build and runtime. The dock, the settings and the administration are about Windows itself, and another system needs its own.
 
 ```
 cargo build --release -p apps --no-default-features

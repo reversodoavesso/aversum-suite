@@ -6,21 +6,66 @@ use gpui::{
     Window, div, px,
 };
 use kit::{IconName, ListRow, Palette, ScrollArea, divider, section_label, tokens::space, v_flex};
-use rf_win::dock::{
-    model::{ClickAction, DockApp},
-    winops,
+use rf_win::{
+    dock::{
+        model::{ClickAction, DockApp},
+        winops,
+    },
+    jumplists::{self, AppKey, JumpItem, JumpList, JumpTarget},
 };
 
-const WIDTH: f32 = 264.;
+const WIDTH: f32 = 280.;
 const ROW: f32 = 32.;
 const WINDOWS: usize = 6;
+const JUMP_LIMIT: usize = 6;
 
 pub struct Menu {
     bar: Entity<Bar>,
     app: DockApp,
     windows: Vec<(isize, String)>,
+    jumps: Option<JumpList>,
     pinned: bool,
     focus: FocusHandle,
+}
+
+/// Flattens a jump list into labelled sections suitable for rendering in a menu.
+pub fn jump_sections(list: &JumpList) -> Vec<(String, Vec<JumpItem>)> {
+    let mut out = Vec::new();
+    let keep = |items: &[JumpItem]| -> Vec<JumpItem> {
+        items.iter().filter(|i| !matches!(i.target, JumpTarget::Separator)).cloned().collect()
+    };
+    let pinned = keep(&list.pinned);
+    if !pinned.is_empty() {
+        out.push((t!("Fixados").to_string(), pinned));
+    }
+    for cat in &list.custom {
+        let items = keep(&cat.items);
+        if !items.is_empty() {
+            out.push((cat.name.clone(), items));
+        }
+    }
+    let auto = keep(list.automatic());
+    if !auto.is_empty() {
+        let title = if matches!(list.which, jumplists::Which::Frequent) {
+            t!("Frequentes")
+        } else {
+            t!("Recentes")
+        };
+        out.push((title.to_string(), auto));
+    }
+    let tasks = keep(&list.tasks);
+    if !tasks.is_empty() {
+        out.push((t!("Tarefas").to_string(), tasks));
+    }
+    out
+}
+
+fn jump_icon(item: &JumpItem) -> IconName {
+    match &item.target {
+        JumpTarget::File(_) => IconName::FileText,
+        JumpTarget::Link { .. } => IconName::Play,
+        JumpTarget::Separator => IconName::Minus,
+    }
 }
 
 pub fn open(bar: Entity<Bar>, app: DockApp, x: f32, cx: &mut App) {
@@ -29,13 +74,27 @@ pub fn open(bar: Entity<Bar>, app: DockApp, x: f32, cx: &mut App) {
     let pinned = bar.read(cx).is_pinned(&app);
     let rows = windows.len() + usize::from(app.launch.is_some()) * 2 + usize::from(app.running());
     let lines = usize::from(!windows.is_empty()) + usize::from(app.running());
-    let height = 28. + rows as f32 * ROW + lines as f32 * 9. + 14.;
+    let height = (28. + rows as f32 * ROW + lines as f32 * 9. + 14.).min(540.);
+    let key = AppKey::from_dock_app(&app);
     toggle_panel(Kind::Menu, x, WIDTH, height, cx, |window, cx| {
         cx.new(|cx| {
             close_when_left(window, cx);
             let focus = cx.focus_handle();
             focus.focus(window, cx);
-            Menu { bar, app, windows, pinned, focus }
+            if !key.is_empty() {
+                let load = cx.background_spawn(async move { jumplists::read(&key, JUMP_LIMIT) });
+                cx.spawn(async move |this, cx| {
+                    let list = load.await;
+                    if !list.is_empty() {
+                        let _ = this.update(cx, |this: &mut Menu, cx| {
+                            this.jumps = Some(list);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            Menu { bar, app, windows, jumps: None, pinned, focus }
         })
     });
 }
@@ -148,6 +207,29 @@ impl Render for Menu {
         if !self.windows.is_empty() {
             list = list.child(line(cx));
         }
+        if let Some(jumps) = &self.jumps {
+            for (si, (title, items)) in jump_sections(jumps).into_iter().enumerate() {
+                list = list.child(section_label(title, cx));
+                for (ii, item) in items.into_iter().enumerate() {
+                    let open_item = item.clone();
+                    list = list.child(
+                        ListRow::new(("jump", si * 64 + ii), item.title.clone())
+                            .icon(jump_icon(&item))
+                            .on_click(move |_, _, cx| {
+                                close_panel(cx);
+                                let open_item = open_item.clone();
+                                cx.background_spawn(async move {
+                                    if let Err(e) = jumplists::open(&open_item) {
+                                        eprintln!("jump item did not open: {e:#}");
+                                    }
+                                })
+                                .detach();
+                            }),
+                    );
+                }
+                list = list.child(line(cx));
+            }
+        }
         if let Some(start) = self.app.launch.clone() {
             let label = if self.app.running() { t!("Abrir outra janela") } else { t!("Abrir") };
             list = list.child(ListRow::new("open", label).icon(IconName::Plus).on_click(move |_, _, cx| {
@@ -187,6 +269,33 @@ impl Render for Menu {
                     close_panel(cx);
                 }
             })
-            .child(list)
+            .child(ScrollArea::new("app-menu-scroll", list))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(title: &str) -> JumpItem {
+        JumpItem { title: title.into(), icon: None, target: JumpTarget::File(title.into()) }
+    }
+
+    #[test]
+    fn jump_sections_respects_automatic_choice_and_drops_separators() {
+        let mut jl = JumpList {
+            pinned: vec![item("Pinned")],
+            recent: vec![item("Recent")],
+            frequent: vec![item("Frequent")],
+            tasks: vec![item("New"), JumpItem { title: "".into(), icon: None, target: JumpTarget::Separator }],
+            which: jumplists::Which::Frequent,
+            ..Default::default()
+        };
+        let s = jump_sections(&jl);
+        assert_eq!(s.len(), 3);
+        assert_eq!(s[1].1[0].title, "Frequent");
+        assert_eq!(s[2].1.len(), 1);
+        jl.which = jumplists::Which::Neither;
+        assert_eq!(jump_sections(&jl).len(), 2);
     }
 }

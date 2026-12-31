@@ -58,6 +58,7 @@ enum Event {
     Displays,
     Commands,
     Weather,
+    Inputs,
     Step(apps::tiling::Side),
     /// The windows of the app at this place, from 0.
     Peek(usize),
@@ -79,8 +80,12 @@ pub struct TheBar(pub WeakEntity<Bar>);
 impl gpui::Global for TheBar {}
 
 pub struct Bar {
-    /// One for each piece of glass, in the order of the plan.
+    /// One for each piece of glass on the primary monitor, in the order of the plan.
     pieces: Vec<(isize, AnyWindowHandle)>,
+    /// Secondary monitor docks keyed by monitor device name (e.g. `\\.\DISPLAY2`).
+    secondary: HashMap<String, (rf_win::dock::system::MonitorInfo, Vec<(isize, AnyWindowHandle)>)>,
+    /// Cached scaled overlay badge images keyed by `(badge.generation, factor)`.
+    badges: HashMap<(u64, u32), Option<Arc<RenderImage>>>,
     apps: Vec<DockApp>,
     /// Order in which running apps were first seen, so that icons do not jump when windows change places.
     seen: Vec<String>,
@@ -176,7 +181,9 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     let weak = bar.downgrade();
     cx.set_global(TheBar(weak.clone()));
     let wanted = wanted(&bar.read(cx).settings);
+    let hotkey = bar.read(cx).hotkey;
     crate::keys::set(wanted, cx);
+    crate::keys::record_launcher_hotkey(hotkey, cx);
     let tray = bar.read(cx).settings.tray || crate::shell::is_shell();
     tray::set(tray, cx);
     notices::start(cx);
@@ -189,13 +196,35 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     })
     .detach();
     cx.spawn(async move |cx| dodge(weak, cx).await).detach();
+    if !crate::apart() {
+        let weak = bar.downgrade();
+        cx.spawn(async move |cx| {
+            loop {
+                let snap = cx.background_spawn(async { crate::inputs::read_snapshot() }).await;
+                let alive = cx.update(|cx| {
+                    let Some(bar) = weak.upgrade() else { return false };
+                    let changed = crate::inputs::current(cx) != snap;
+                    if changed {
+                        crate::inputs::update(snap, cx);
+                        bar.update(cx, |_, cx| cx.notify());
+                    }
+                    true
+                });
+                if !alive {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
+    }
     Ok(())
 }
 
 /// Start and length of each piece of glass.
 type Spans = Vec<(f32, f32)>;
 
-/// A window for each piece, no more and no less.
+/// A window for each piece on the primary monitor, no more and no less.
 fn fit(bar: &Entity<Bar>, screen: &win::Screen, cx: &mut App) -> anyhow::Result<Spans> {
     let dock = edge::dock();
     let spans: Spans = bar.read(cx).plan(screen, cx).pieces.iter().map(|p| (p.0, p.1)).collect();
@@ -215,7 +244,7 @@ fn fit(bar: &Entity<Bar>, screen: &win::Screen, cx: &mut App) -> anyhow::Result<
             of.update(cx, |bar, _| bar.pieces.push((hwnd, window.window_handle())));
             cx.new(|cx| {
                 cx.observe(&of, |_, _, cx| cx.notify()).detach();
-                Piece { bar: of, at }
+                Piece { bar: of, at, monitor: None }
             })
         })?;
         let _ = window.update(cx, |_, window, cx| kit::flush(window, edge::flush(&dock), cx));
@@ -223,10 +252,75 @@ fn fit(bar: &Entity<Bar>, screen: &win::Screen, cx: &mut App) -> anyhow::Result<
     Ok(spans)
 }
 
+/// Reconciles secondary monitor dock windows against currently connected displays.
+fn fit_secondary(bar: &Entity<Bar>, dock: &Dock, displays: &[rf_win::dock::monitors::Display], cx: &mut App) {
+    use rf_win::dock::monitors::{Change, reconcile};
+    let current: Vec<(String, rf_win::dock::system::MonitorInfo)> = bar
+        .read(cx)
+        .secondary
+        .iter()
+        .map(|(n, (info, _))| (n.clone(), *info))
+        .collect();
+    let changes = reconcile(&current, displays, dock.all_monitors);
+    for change in changes {
+        match change {
+            Change::Close(name) => {
+                if let Some((_, wins)) = bar.update(cx, |bar, _| bar.secondary.remove(&name)) {
+                    for (_, window) in wins {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
+            }
+            Change::Open(name) | Change::Refresh(name) => {
+                let Some(disp) = displays.iter().find(|d| d.name == name) else { continue };
+                let screen = win::screen_of(&disp.info);
+                let spans: Spans = bar.read(cx).plan_for(&screen, Some(disp.info.handle), cx).pieces.iter().map(|p| (p.0, p.1)).collect();
+                let mut wins = bar.update(cx, |bar, _| bar.secondary.remove(&name).map(|(_, w)| w).unwrap_or_default());
+                while wins.len() > spans.len() {
+                    if let Some((_, w)) = wins.pop() {
+                        let _ = w.update(cx, |_, window, _| window.remove_window());
+                    }
+                }
+                while wins.len() < spans.len() {
+                    let at = wins.len();
+                    let place = edge::piece(&screen, dock, spans[at].0, spans[at].1, 0.);
+                    let of = bar.clone();
+                    let mon_name = name.clone();
+                    let made = kit::popup(place, false, cx, |window, cx| {
+                        let hwnd = kit::hwnd(window);
+                        win::never_activate(hwnd);
+                        rf_win::window::look_active(hwnd);
+                        wins.push((hwnd, window.window_handle()));
+                        cx.new(|cx| {
+                            cx.observe(&of, |_, _, cx| cx.notify()).detach();
+                            Piece { bar: of, at, monitor: Some(mon_name) }
+                        })
+                    });
+                    if made.is_err() {
+                        break;
+                    }
+                    if let Ok((w, _)) = made {
+                        let _ = w.update(cx, |_, window, cx| kit::flush(window, edge::flush(dock), cx));
+                    }
+                }
+                for ((hwnd, handle), span) in wins.iter().zip(&spans) {
+                    win::place(*hwnd, edge::device(edge::piece(&screen, dock, span.0, span.1, 0.), screen.scale));
+                    let _ = handle.update(cx, |_, window, cx| kit::flush(window, edge::flush(dock), cx));
+                    rf_win::dock::island::raise(*hwnd);
+                }
+                bar.update(cx, |bar, _| {
+                    bar.secondary.insert(name, (disp.info, wins));
+                });
+            }
+        }
+    }
+}
+
 /// One strip of glass of the dock, in its own window.
 struct Piece {
     bar: Entity<Bar>,
     at: usize,
+    monitor: Option<String>,
 }
 
 impl Render for Piece {
@@ -234,7 +328,8 @@ impl Render for Piece {
         // What is here is placed by hand, and the pointer is counted from the left.
         window.keep_left_to_right(true);
         let at = self.at;
-        self.bar.update(cx, |bar, cx| bar.piece(at, cx))
+        let mon = self.monitor.clone();
+        self.bar.update(cx, |bar, cx| bar.piece(at, mon.as_deref(), cx))
     }
 }
 
@@ -262,6 +357,10 @@ async fn listen(bar: WeakEntity<Bar>, mut rx: mpsc::UnboundedReceiver<Event>, cx
                 Event::Displays => crate::displays::toggle_at_center(cx),
                 Event::Commands => crate::commands::toggle_at_center(cx),
                 Event::Weather => crate::weather::toggle_at_center(cx),
+                Event::Inputs => {
+                    let x = bar.read(cx).foot_places(cx).map_or_else(edge::middle, |(s, _)| s);
+                    crate::inputs::toggle(x, cx);
+                }
                 Event::Step(side) => bar.read(cx).step(side),
                 Event::Volume(key) => turn_volume(&bar, key, cx),
                 Event::Peek(n) => peek_at(&bar, n, cx),
@@ -331,6 +430,10 @@ async fn dodge(bar: WeakEntity<Bar>, cx: &mut AsyncApp) {
         let step = cx.update(|cx| {
             let bar = bar.upgrade()?;
             let spans = fit(&bar, &screen, cx).inspect_err(|e| eprintln!("a piece of the dock did not open: {e:#}")).unwrap_or_default();
+            if dock.all_monitors || !bar.read(cx).secondary.is_empty() {
+                let displays = win::displays();
+                fit_secondary(&bar, &dock, &displays, cx);
+            }
             let (open, peeking) = (panel_open(cx), peek::is_open(cx));
             bar.update(cx, |bar, _| {
                 let (first, last) = (*spans.first()?, *spans.last()?);
@@ -410,6 +513,10 @@ impl Bar {
         attention::start(move || {
             let _ = asked.unbounded_send(Event::Asked);
         });
+        let badged = tx.clone();
+        rf_win::dock::badges::on_change(move || {
+            let _ = badged.unbounded_send(Event::Asked);
+        });
         let (a, n, b) = (tx.clone(), tx.clone(), tx.clone());
         let _status = [
             audio::subscribe(move |s| {
@@ -455,6 +562,7 @@ impl Bar {
                 "displays" => Event::Displays,
                 "commands" => Event::Commands,
                 "weather" => Event::Weather,
+                "inputs" => Event::Inputs,
                 other => crate::side(other).map(Event::Step)
                     .or_else(|| Some(Event::Peek(other.strip_prefix("peek-")?.parse::<usize>().ok()?.checked_sub(1)?)))
                     .or(crate::volume_key(other).map(Event::Volume)).unwrap_or(Event::Launcher),
@@ -470,7 +578,7 @@ impl Bar {
         })
         .detach();
         let mut bar = Self {
-            pieces: Vec::new(), apps: Vec::new(), seen: Vec::new(), icons: HashMap::new(), pins: PinFile::default(),
+            pieces: Vec::new(), secondary: HashMap::new(), badges: HashMap::new(), apps: Vec::new(), seen: Vec::new(), icons: HashMap::new(), pins: PinFile::default(),
             status: Status::default(), clock: apps::clock(), away: 0., hiding: false, left: 0, over: None, swell: Vec::new(), _swell: None, _tick: None,
             settings, hotkey, tiler, _tasks, _status,
         };
@@ -539,8 +647,46 @@ impl Bar {
         92. + digits
     }
 
+    /// Compact width of the keyboard-layout / mic-cam / USB indicator button.
+    fn inputs_long(&self, dock: &Dock, cx: &App) -> f32 {
+        let snap = crate::inputs::current(cx);
+        if snap.active_code.is_empty() && snap.microphone.is_empty() && snap.camera.is_empty() && snap.removable.is_empty() {
+            return 0.;
+        }
+        if dock.edge.upright() {
+            return SIGN;
+        }
+        let scale = kit::style::current().text_scale().max(1.);
+        let extra = if snap.removable.is_empty() { 0. } else { 18. }
+            + if snap.microphone.is_empty() && snap.camera.is_empty() { 0. } else { 10. };
+        36. * scale + extra
+    }
+
+    /// Apps shown on `monitor_handle` (when `None`, returns all apps).
+    fn apps_for(&self, monitor_handle: Option<isize>) -> Vec<DockApp> {
+        let dock = edge::dock();
+        if !dock.apps_per_monitor {
+            return self.apps.clone();
+        }
+        let Some(target) = monitor_handle else { return self.apps.clone() };
+        self.apps
+            .iter()
+            .filter(|a| {
+                a.pinned
+                    || a.windows
+                        .iter()
+                        .any(|&w| rf_win::dock::monitors::monitor_of_window(w).is_none_or(|m| m == target))
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Where everything stands on this screen.
     fn plan(&self, screen: &win::Screen, cx: &App) -> Plan {
+        self.plan_for(screen, None, cx)
+    }
+
+    fn plan_for(&self, screen: &win::Screen, monitor_handle: Option<isize>, cx: &App) -> Plan {
         let dock = edge::dock();
         let m = dock.measures();
         let search = match dock.search() {
@@ -548,8 +694,13 @@ impl Bar {
             Search::Icon => m.slot,
             Search::Field => 150. * kit::style::current().text_scale().max(1.),
         };
-        let end = tray::width(&self.settings.tray_shown, cx) + self.status_long(&dock) + clock_long(&dock);
-        let running: Vec<bool> = self.apps.iter().map(|a| a.running()).collect();
+        let end = if monitor_handle.is_none() {
+            tray::width(&self.settings.tray_shown, cx) + self.inputs_long(&dock, cx) + self.status_long(&dock) + clock_long(&dock)
+        } else {
+            clock_long(&dock)
+        };
+        let apps = self.apps_for(monitor_handle);
+        let running: Vec<bool> = apps.iter().map(|a| a.running()).collect();
         apps::dock::plan(&dock, edge::line(screen, &dock).1, &running, search, end)
     }
 
@@ -806,11 +957,32 @@ impl Bar {
     }
 
     /// `x` is its centre and `long` its room along the edge.
-    fn slot(&self, i: usize, app: &DockApp, (x, long): (f32, f32), cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn slot(&mut self, i: usize, app: &DockApp, (x, long): (f32, f32), scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let m = edge::dock().measures();
         let side = m.icon * (1. + self.swell.get(i).copied().unwrap_or(0.));
         let over = cx.entity();
         let asking = app.windows.iter().any(|&w| attention::wants(w));
+        let badge_elem = rf_win::dock::badges::of(&app.windows).and_then(|b| {
+            let (factor, side_dev) = rf_win::dock::badges::drawn(b.picture.width, side * scale, rf_win::dock::badges::MAX_FACTOR);
+            let cache_key = (b.generation, factor);
+            let pic = if let Some(cached) = self.badges.get(&cache_key) {
+                cached.clone()
+            } else {
+                let built = rf_win::dock::badges::enlarged(&b.picture, factor)
+                    .and_then(|bmp| to_image(rf_win::thumbs::Bgra { width: bmp.width, height: bmp.height, data: bmp.bgra }));
+                self.badges.insert(cache_key, built.clone());
+                built
+            }?;
+            let badge_px = (side_dev / scale.max(1.)).clamp(10., 22.);
+            Some(
+                img(pic)
+                    .absolute()
+                    .right(px(2.))
+                    .bottom(px(2.))
+                    .size(px(badge_px))
+                    .into_any_element(),
+            )
+        });
         let name: SharedString = match app.windows.len() {
             _ if asking => tf!("{} pede sua atenção", app.name).into(),
             0 | 1 => app.name.clone().into(),
@@ -821,7 +993,7 @@ impl Bar {
         let hovered = app.clone();
         let drawn = self.drawn(app);
         let tile = Tile::new(SharedString::from(format!("app-{}", app.key)), name.clone(), self.picture(app, side)).side(px(m.slot - 4.));
-        div().m(px(2.)).child(
+        div().relative().m(px(2.)).child(
             if long > m.slot { tile.text(app.name.clone(), px(long - 4.)) } else { tile }
                 .activity(if app.active { Activity::Front } else if app.running() { Activity::Open } else { Activity::None })
                 .asking(asking)
@@ -847,7 +1019,7 @@ impl Bar {
                     }
                 })
                 .movable("dock", i, move |from, to, _, cx| moved.update(cx, |bar, cx| bar.shift(from, to, cx))),
-        )
+        ).children(badge_elem)
     }
 }
 
@@ -939,22 +1111,32 @@ pub fn battery_icon(b: &power::BatterySnapshot) -> IconName {
 
 impl Bar {
     /// The parts of the dock on the piece of glass at this place.
-    fn piece(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn piece(&mut self, at: usize, monitor: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::get(cx);
         let ground = div().id("dock").size_full().relative().bg(p.window).text_color(p.text).on_mouse_down(MouseButton::Right, |_, _, cx| {
             let x = edge::pointer();
             cx.defer(move |cx| menu::open_dock(x, cx));
         });
-        let Some(screen) = win::screen() else { return ground.into_any_element() };
-        let (dock, plan) = (edge::dock(), self.plan(&screen, cx));
+        let (screen, mon_handle) = match monitor {
+            None => match win::screen() {
+                Some(s) => (s, None),
+                None => return ground.into_any_element(),
+            },
+            Some(name) => match self.secondary.get(name) {
+                Some((info, _)) => (win::screen_of(info), Some(info.handle)),
+                None => return ground.into_any_element(),
+            },
+        };
+        let (dock, plan) = (edge::dock(), self.plan_for(&screen, mon_handle, cx));
         let Some((start, _, parts)) = plan.pieces.get(at).cloned() else { return ground.into_any_element() };
         let (m, upright) = (dock.measures(), dock.edge.upright());
         let mut last = None;
+        let visible_apps = self.apps_for(mon_handle);
         ground.children(parts.into_iter().map(|part| {
             let inside = match part {
                 SEARCH => vec![self.search(&dock, &plan, &screen).into_any_element()],
-                APPS => self.app_tiles(&plan, &screen, cx),
-                _ => self.end_parts(&dock, &plan, &screen, cx),
+                APPS => self.app_tiles(&visible_apps, &plan, &screen, cx),
+                _ => self.end_parts(&dock, &plan, &screen, mon_handle.is_none(), cx),
             };
             let from = plan.starts[part] - start;
             // Parts that stand side by side have a line between them.
@@ -987,10 +1169,11 @@ impl Bar {
             .on_hover(move |over, window, cx| if over { hint::show(name.into(), x, window, cx) } else { hint::hide(cx) }))
     }
 
-    fn app_tiles(&self, plan: &Plan, screen: &win::Screen, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut tiles: Vec<_> = self.apps[..plan.shown].iter().enumerate().map(|(i, app)| self.slot(i, app, self.seat(plan, screen, i), cx).into_any_element()).collect();
+    fn app_tiles(&mut self, apps: &[DockApp], plan: &Plan, screen: &win::Screen, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown = plan.shown.min(apps.len());
+        let mut tiles: Vec<_> = apps[..shown].iter().enumerate().map(|(i, app)| self.slot(i, app, self.seat(plan, screen, i), screen.scale, cx).into_any_element()).collect();
         if plan.more > 0 {
-            let (bar, x) = (cx.entity(), self.seat(plan, screen, plan.shown).0);
+            let (bar, x) = (cx.entity(), self.seat(plan, screen, shown).0);
             let name: SharedString = tn!(plan.more, "Mais 1 app", "Mais {} apps", plan.more).into();
             tiles.push(div().m(px(2.)).child(
                 Tile::icon("more", name.clone(), IconName::Ellipsis)
@@ -1002,8 +1185,8 @@ impl Bar {
         tiles
     }
 
-    /// The icons of other programs, the status area and the clock.
-    fn end_parts(&self, dock: &Dock, plan: &Plan, screen: &win::Screen, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The icons of other programs, keyboard/device status, the status area and the clock.
+    fn end_parts(&self, dock: &Dock, plan: &Plan, screen: &win::Screen, primary: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use rf_win::winkey::queue::VolumeKey;
         let p = Palette::get(cx);
         let upright = dock.edge.upright();
@@ -1013,6 +1196,24 @@ impl Bar {
         let clock_x = start + plan.lengths[END] - clock / 2.;
         let across = px(dock.measures().slot - 4.);
         let glyph = |name: IconName| Icon::new(name).size(icon::LG).text_color(p.text);
+
+        let waiting = notices::waiting(cx);
+        let day = dock.date.then(|| if upright { self.clock.day.clone() } else { self.clock.short.clone() });
+        let words = v_flex().w_full().map(|d| if upright || !dock.date { d.items_center() } else { d.items_end().pr(space::SM) })
+            .child(typography::BODY.apply(div()).whitespace_nowrap().child(self.clock.time.clone()))
+            .children(day.map(|day| typography::CAPTION.apply(div()).whitespace_nowrap().text_color(p.text_muted).child(day)));
+        let clock_btn = plate("clock", match waiting {
+            0 => tf!("{}, sem avisos", self.clock.time),
+            n => tn!(n, "{}, 1 aviso", "{}, {n} avisos", self.clock.time),
+        }, cx, move |_, cx| notices::toggle(clock_x, cx))
+            .relative().flex_shrink_0()
+            .map(|d| if upright { d.w(across).h(px(clock)) } else { d.h(across).w(px(clock)) })
+            .when(waiting > 0, |d| d.child(div().absolute().top(px(3.)).left(px(3.)).size(px(6.)).rounded_full().bg(p.accent)))
+            .child(words);
+
+        if !primary {
+            return vec![clock_btn.into_any_element()];
+        }
 
         let (bar, turned, pressed) = (cx.entity(), cx.entity(), cx.entity());
         let wheel = move |e: &gpui::ScrollEvent, _: &mut Window, cx: &mut App| {
@@ -1028,25 +1229,28 @@ impl Bar {
             .child(glyph(network_icon(self.status.network.as_ref())))
             .child(glyph(volume_icon(self.status.audio.as_ref())))
             .children(battery.map(|b| h_flex().gap(space::XS).child(glyph(battery_icon(&b))).children(charge)));
-        let status = plate("status", t!("Ajustes rápidos"), cx, move |_, cx| quick::toggle(bar.clone(), status_x, cx))
+        let status_btn = plate("status", t!("Ajustes rápidos"), cx, move |_, cx| quick::toggle(bar.clone(), status_x, cx))
             .flex_shrink_0().justify_center().on_scroll(wheel).on_mouse_down(MouseButton::Middle, mute).child(signs)
             .map(|d| if upright { d.w(across).h(px(status)) } else { d.h(across).w(px(status)) });
 
-        let waiting = notices::waiting(cx);
-        let day = dock.date.then(|| if upright { self.clock.day.clone() } else { self.clock.short.clone() });
-        let words = v_flex().w_full().map(|d| if upright || !dock.date { d.items_center() } else { d.items_end().pr(space::SM) })
-            .child(typography::BODY.apply(div()).whitespace_nowrap().child(self.clock.time.clone()))
-            .children(day.map(|day| typography::CAPTION.apply(div()).whitespace_nowrap().text_color(p.text_muted).child(day)));
-        let clock = plate("clock", match waiting {
-            0 => tf!("{}, sem avisos", self.clock.time),
-            n => tn!(n, "{}, 1 aviso", "{}, {n} avisos", self.clock.time),
-        }, cx, move |_, cx| notices::toggle(clock_x, cx))
-            .relative().flex_shrink_0()
-            .map(|d| if upright { d.w(across).h(px(clock)) } else { d.h(across).w(px(clock)) })
-            .when(waiting > 0, |d| d.child(div().absolute().top(px(3.)).left(px(3.)).size(px(6.)).rounded_full().bg(p.accent)))
-            .child(words);
         let mut parts = self.tray(start, cx);
-        parts.extend([status.into_any_element(), clock.into_any_element()]);
+        let inputs_w = self.inputs_long(dock, cx);
+        if inputs_w > 0. {
+            let snap = crate::inputs::current(cx);
+            let inputs_x = start + plan.lengths[END] - clock - status - inputs_w / 2.;
+            let in_use = !snap.microphone.is_empty() || !snap.camera.is_empty();
+            let has_usb = !snap.removable.is_empty();
+            let content = h_flex().gap(px(4.)).items_center().justify_center()
+                .child(typography::CAPTION.apply(div()).whitespace_nowrap().child(snap.active_code.clone()))
+                .when(in_use, |d| d.child(div().size(px(6.)).rounded_full().bg(p.accent)))
+                .when(has_usb, |d| d.child(Icon::new(IconName::Usb).size(icon::SM).text_color(p.text)));
+            let inputs_btn = plate("inputs", t!("Teclado e aparelhos"), cx, move |_, cx| crate::inputs::toggle(inputs_x, cx))
+                .flex_shrink_0().justify_center()
+                .map(|d| if upright { d.w(across).h(px(inputs_w)) } else { d.h(across).w(px(inputs_w)) })
+                .child(content);
+            parts.push(inputs_btn.into_any_element());
+        }
+        parts.extend([status_btn.into_any_element(), clock_btn.into_any_element()]);
         parts
     }
 }
@@ -1083,5 +1287,27 @@ mod tests {
         assert_eq!(order(3, 0).as_deref(), Some("d 0 1"));
         assert_eq!(order(0, 3).as_deref(), Some("1 0"));
         assert_eq!(order(2, 3), None);
+    }
+
+    #[test]
+    fn multi_monitor_reconcile_handles_connect_disconnect_and_mixed_dpi() {
+        use rf_win::dock::{layout::Rect, monitors::{Change, Display, reconcile}, system::MonitorInfo};
+        let d1 = Display {
+            name: r"\\.\DISPLAY1".into(),
+            info: MonitorInfo { handle: 1, rect: Rect::new(0, 0, 1920, 1080), work: Rect::new(0, 0, 1920, 1040), dpi: 96 },
+            primary: true,
+        };
+        let d2 = Display {
+            name: r"\\.\DISPLAY2".into(),
+            info: MonitorInfo { handle: 2, rect: Rect::new(1920, 0, 4480, 1440), work: Rect::new(1920, 0, 4480, 1400), dpi: 144 },
+            primary: false,
+        };
+        assert_eq!(reconcile(&[], &[d1.clone(), d2.clone()], true), vec![Change::Open(r"\\.\DISPLAY2".into())]);
+        assert!(reconcile(&[], &[d1.clone(), d2.clone()], false).is_empty());
+        let cur = vec![(r"\\.\DISPLAY2".into(), d2.info)];
+        assert_eq!(reconcile(&cur, &[d1.clone()], true), vec![Change::Close(r"\\.\DISPLAY2".into())]);
+        let mut d2_scaled = d2.clone();
+        d2_scaled.info.dpi = 120;
+        assert_eq!(reconcile(&cur, &[d1, d2_scaled], true), vec![Change::Refresh(r"\\.\DISPLAY2".into())]);
     }
 }

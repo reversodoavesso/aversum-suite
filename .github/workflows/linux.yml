@@ -21,7 +21,7 @@ jobs:
       matrix:
         include:
           - part: system
-            run: cargo test --locked --no-fail-fast -p system -p lang -p rf-linux -p rf-nearby
+            run: cargo test --locked --no-fail-fast -p system -p lang -p rf-linux -p rf-nearby -p creative -p docs
           - part: tests
             run: |
               sudo locale-gen pt_BR.UTF-8

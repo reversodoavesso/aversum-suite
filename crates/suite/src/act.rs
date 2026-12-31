@@ -37,11 +37,13 @@ pub struct Command {
     pub each: bool,
     /// Its arguments, as JSON. A test holds it to the action it stands for.
     pub example: &'static str,
+    /// Optional keyboard shortcut metadata (e.g. `"Ctrl+S"`), surfaced in JSON schemas.
+    pub shortcut: &'static str,
 }
 
 impl Command {
     const fn new(name: &'static str, about: &'static str, risk: Risk) -> Self {
-        Self { name, about, risk, private: false, each: matches!(risk, Risk::Destructive(_)), example: "" }
+        Self { name, about, risk, private: false, each: matches!(risk, Risk::Destructive(_)), example: "", shortcut: "" }
     }
 
     pub const fn read(name: &'static str, about: &'static str) -> Self {
@@ -75,6 +77,32 @@ impl Command {
     pub const fn with(mut self, example: &'static str) -> Self {
         self.example = example;
         self
+    }
+
+    /// Declares the keyboard shortcut associated with this command for documentation and schemas.
+    pub const fn shortcut(mut self, keys: &'static str) -> Self {
+        self.shortcut = keys;
+        self
+    }
+
+    /// Emits a machine-readable JSON Schema description of this command and its parameters.
+    pub fn schema(&self) -> Value {
+        let risk = match self.risk {
+            Risk::Read => "read",
+            Risk::Change => "change",
+            Risk::Reaches(_) => "reaches",
+            Risk::Destructive(_) => "destructive",
+        };
+        let parameters = infer_schema(self.example);
+        serde_json::json!({
+            "name": self.name,
+            "description": self.about,
+            "risk": risk,
+            "private": self.private,
+            "each_time": self.each,
+            "shortcut": (!self.shortcut.is_empty()).then_some(self.shortcut),
+            "parameters": parameters,
+        })
     }
 
     /// Whether it may run without asking the user on screen.
@@ -131,6 +159,65 @@ pub(crate) fn packed(name: &str, with: Value) -> Value {
     if with.is_null() { serde_json::json!({ "do": name }) } else { serde_json::json!({ "do": name, "with": with }) }
 }
 
+/// Infers a JSON Schema fragment from a command's example JSON literal.
+fn infer_schema(example: &str) -> Value {
+    fn type_of(v: &Value) -> Value {
+        match v {
+            Value::Null => serde_json::json!({ "type": "null" }),
+            Value::Bool(_) => serde_json::json!({ "type": "boolean" }),
+            Value::Number(n) if n.is_i64() || n.is_u64() => serde_json::json!({ "type": "integer" }),
+            Value::Number(_) => serde_json::json!({ "type": "number" }),
+            Value::String(_) => serde_json::json!({ "type": "string" }),
+            Value::Array(items) => {
+                let item = items.first().map(type_of).unwrap_or_else(|| serde_json::json!({}));
+                serde_json::json!({ "type": "array", "items": item })
+            }
+            Value::Object(map) => {
+                let props: serde_json::Map<String, Value> = map.iter().map(|(k, val)| (k.clone(), type_of(val))).collect();
+                let required: Vec<Value> = map.keys().cloned().map(Value::String).collect();
+                serde_json::json!({
+                    "type": "object",
+                    "properties": props,
+                    "required": required,
+                    "additionalProperties": false
+                })
+            }
+        }
+    }
+    let trimmed = example.trim();
+    if trimmed.is_empty() {
+        return serde_json::json!({ "type": "null" });
+    }
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(v) => type_of(&v),
+        Err(_) => serde_json::json!({ "type": "string" }),
+    }
+}
+
+/// Parsed `--do <command> [json-args]` CLI request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CliCall {
+    pub name: String,
+    pub with: Value,
+}
+
+/// Parses `--do <command> [json-args]` from process arguments.
+pub fn parse_cli_do(args: &[std::ffi::OsString]) -> Result<Option<CliCall>, Refusal> {
+    let Some(pos) = args.iter().position(|a| a == "--do") else { return Ok(None) };
+    let name = args
+        .get(pos + 1)
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| Refusal::Wrong("expected command name after --do".into()))?
+        .to_owned();
+    let with = match args.get(pos + 2).and_then(|s| s.to_str()) {
+        None => Value::Null,
+        Some(raw) if raw.starts_with("--") => Value::Null,
+        Some(raw) => serde_json::from_str(raw).map_err(|e| Refusal::Wrong(format!("invalid JSON args: {e}")))?,
+    };
+    Ok(Some(CliCall { name, with }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +236,35 @@ mod tests {
     fn no_arguments_means_no_field_for_them() {
         assert_eq!(packed("clear", Value::Null).to_string(), r#"{"do":"clear"}"#);
         assert_eq!(packed("show", 2.into())["with"], 2);
+    }
+
+    #[test]
+    fn command_schema_and_shortcut_emit_machine_readable_metadata() {
+        let cmd = Command::change("open-note", "Opens a note")
+            .shortcut("Ctrl+O")
+            .with(r#"{"id":1,"pin":true}"#);
+        let schema = cmd.schema();
+        assert_eq!(schema["name"], "open-note");
+        assert_eq!(schema["risk"], "change");
+        assert_eq!(schema["shortcut"], "Ctrl+O");
+        assert_eq!(schema["parameters"]["type"], "object");
+        assert_eq!(schema["parameters"]["properties"]["id"]["type"], "integer");
+        assert_eq!(schema["parameters"]["properties"]["pin"]["type"], "boolean");
+    }
+
+    #[test]
+    fn parse_cli_do_handles_args_and_rejects_bad_json() {
+        let os = |s: &str| std::ffi::OsString::from(s);
+        assert_eq!(parse_cli_do(&[os("foo")]).unwrap(), None);
+        assert_eq!(
+            parse_cli_do(&[os("--do"), os("list")]).unwrap(),
+            Some(CliCall { name: "list".into(), with: Value::Null })
+        );
+        assert_eq!(
+            parse_cli_do(&[os("--do"), os("add"), os(r#"{"text":"hi"}"#)]).unwrap(),
+            Some(CliCall { name: "add".into(), with: serde_json::json!({"text": "hi"}) })
+        );
+        assert!(parse_cli_do(&[os("--do")]).is_err());
+        assert!(parse_cli_do(&[os("--do"), os("add"), os("{bad")]).is_err());
     }
 }

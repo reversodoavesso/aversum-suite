@@ -2554,6 +2554,7 @@ fn sample_doc() -> VectorDoc {
             },
             VectorText { id: "note".into(), text: "fim".into(), x: -3.0, y: 0.0, anchor: TextAnchor::End, ..VectorText::default() },
         ],
+        ..VectorDoc::default()
     }
 }
 
@@ -2592,7 +2593,7 @@ fn export_import_round_trip() {
 
     let mut rng = Rng::new(0x5a5a);
     for case in 0..100 {
-        let mut doc = VectorDoc { name: format!("doc {case}"), width: rng.range(1.0, 2000.0), height: rng.range(1.0, 2000.0), paths: Vec::new(), texts: Vec::new() };
+        let mut doc = VectorDoc { name: format!("doc {case}"), width: rng.range(1.0, 2000.0), height: rng.range(1.0, 2000.0), ..VectorDoc::default() };
         for i in 0..rng.below(6) {
             let outline = { let n = 1 + rng.below(3); random_path(&mut rng, n, None) };
             doc.paths.push(VectorPath {
@@ -2657,7 +2658,9 @@ fn import_export_import_round_trip() {
     assert_eq!((first.paths[0].name.as_str(), first.paths[0].fill.as_str(), first.paths[0].stroke.as_str(), first.paths[0].opacity), ("Card", "#ffcc00", "#000000", 0.5));
     assert_eq!(first.paths[1].fill, "#0a141e40");
     assert_eq!((first.paths[2].visible, first.paths[2].opacity, first.paths[2].fill_rule), (false, 0.25, FillRule::EvenOdd));
-    assert_eq!((first.paths[4].fill.as_str(), first.paths[4].locked), ("#808080", true));
+    assert_eq!((first.paths[4].fill.as_str(), first.paths[4].locked), ("url(#g)", true));
+    assert_eq!(first.gradients.len(), 1);
+    assert_eq!(first.gradients[0].id, "g");
     assert_eq!(first.paths[5].d, "M0 0L300 200");
     assert!(!first.paths[6].visible);
     assert_eq!((first.texts[0].text.as_str(), first.texts[0].anchor, first.texts[0].fill.as_str(), first.texts[0].opacity), ("Caf\u{e9} & ch\u{e1}", TextAnchor::Middle, "blue", 0.5));
@@ -2762,4 +2765,82 @@ fn documents_survive_serde_and_old_files() {
     assert_eq!(serde_json::from_str::<Vec<VectorItem>>(&serde_json::to_string(&selection).unwrap()).unwrap(), selection);
     let colour = Rgba::new(1, 2, 3, 4);
     assert_eq!(serde_json::from_str::<Rgba>(&serde_json::to_string(&colour).unwrap()).unwrap(), colour);
+}
+
+#[test]
+fn gradients_and_images_round_trip_and_stay_safe() {
+    use creative::vector_edit::{GradientKind, GradientStop, GradientUnits, VectorGradient, VectorImage};
+
+    let mut doc = VectorDoc { name: "Gradients".into(), width: 128.0, height: 128.0, ..VectorDoc::default() };
+    vector::upsert_gradient(
+        &mut doc,
+        VectorGradient {
+            id: "hero".into(),
+            kind: GradientKind::Linear { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 },
+            units: GradientUnits::ObjectBoundingBox,
+            stops: vec![
+                GradientStop { offset: 0.0, color: "#22d3ee".into(), opacity: 1.0 },
+                GradientStop { offset: 1.0, color: "#6366f1".into(), opacity: 0.8 },
+            ],
+        },
+    );
+    vector::upsert_gradient(
+        &mut doc,
+        VectorGradient {
+            id: "glow".into(),
+            kind: GradientKind::Radial { cx: 0.5, cy: 0.5, r: 0.5, fx: Some(0.35), fy: Some(0.35) },
+            units: GradientUnits::ObjectBoundingBox,
+            stops: vec![
+                GradientStop { offset: 0.0, color: "#ffffff".into(), opacity: 0.9 },
+                GradientStop { offset: 1.0, color: "#000000".into(), opacity: 0.0 },
+            ],
+        },
+    );
+    let img = vector::add_image(
+        &mut doc,
+        VectorImage {
+            id: "ref-1".into(),
+            name: "Trace".into(),
+            x: 8.0,
+            y: 12.0,
+            width: 64.0,
+            height: 64.0,
+            opacity: 0.5,
+            visible: true,
+            locked: false,
+            reference: true,
+            mime: "image/png".into(),
+            data_b64: "iVBORw0KGgo=".into(),
+        },
+    );
+    let item = vector::add_path(&mut doc, &PathData::rect(rect2(10.0, 10.0, 90.0, 90.0), 8.0, 8.0), "card");
+    doc.paths[0].fill = "url(#hero)".into();
+    doc.paths[0].stroke = "url(#glow)".into();
+    doc.paths[0].stroke_width = 2.0;
+
+    assert_eq!(vector::hit_test(&doc, p(50.0, 50.0), 1.0), Some(item));
+    assert_eq!(vector::move_items(&mut doc, &[img], p(4.0, -2.0)), 1);
+    assert_eq!((doc.images[0].x, doc.images[0].y), (12.0, 10.0));
+
+    let clean = doc.to_svg();
+    assert!(clean.contains("<linearGradient id=\"hero\""));
+    assert!(clean.contains("<radialGradient id=\"glow\""));
+    assert!(clean.contains("fill=\"url(#hero)\""));
+    assert!(!clean.contains("data-reference"));
+
+    let with_ref = doc.to_svg_with_options(true);
+    assert!(with_ref.contains("data-reference=\"true\""));
+    let back = import(&with_ref);
+    assert_eq!(back, doc);
+
+    doc.paths.push(VectorPath {
+        id: "bad".into(),
+        d: "M0 0L10 10".into(),
+        fill: "url(https://evil.example/x.svg#hero)".into(),
+        stroke: "url(#missing)".into(),
+        ..VectorPath::default()
+    });
+    let safe = doc.to_svg();
+    assert!(!safe.contains("evil.example"));
+    assert!(!safe.contains("#missing"));
 }

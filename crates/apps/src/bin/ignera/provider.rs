@@ -371,6 +371,52 @@ pub enum ReviewPreview {
 const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TEXT_PREVIEW_CHARS: usize = 1200;
 
+/// Read the selected artifact on the background executor, with the same file budget as the card.
+pub(super) fn agent_preview(root: &Path, proposal: &Proposal, max_size: u32) -> anyhow::Result<serde_json::Value> {
+    use apps::mcp_image::{PreviewOptions, encode_png_bytes_preview, encode_rgba_preview};
+    use std::io::Read;
+    let rel = proposal.preview_path.as_deref().unwrap_or(&proposal.target_rel_path);
+    let path = creative::library::resolve(root, rel)?;
+    let file = std::fs::File::open(path).context("preview file not ready")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PREVIEW_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(!bytes.is_empty(), "empty preview file");
+    ensure!(bytes.len() as u64 <= MAX_PREVIEW_BYTES, "preview too large");
+    let mut meta = serde_json::Map::new();
+    meta.insert("id".into(), proposal.id.clone().into());
+    meta.insert("path".into(), rel.into());
+    let opts = PreviewOptions { max_size, ..Default::default() };
+    if rel.to_ascii_lowercase().ends_with(".svg") {
+        let mut options = resvg::usvg::Options::default();
+        options.fontdb_mut().load_system_fonts();
+        let tree = resvg::usvg::Tree::from_data(&bytes, &options)?;
+        let size = tree.size();
+        let scale = (max_size as f32 / size.width().max(size.height())).min(1.0);
+        let w = (size.width() * scale).round().max(1.0) as u32;
+        let h = (size.height() * scale).round().max(1.0) as u32;
+        let mut pix = resvg::tiny_skia::Pixmap::new(w, h).context("invalid preview size")?;
+        resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pix.as_mut());
+        return encode_png_bytes_preview(&pix.encode_png()?, &opts, meta);
+    }
+    if let Ok(format) = image::guess_format(&bytes) {
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        reader.limits(limits);
+        return encode_rgba_preview(reader.decode()?.into_rgba8(), &opts, meta);
+    }
+    if bytes.starts_with(b"RIFF") {
+        let (peaks, sample_rate, seconds) = decode_wav_preview(&bytes, 128)?;
+        meta.insert("audio".into(), serde_json::json!({ "peaks": peaks, "sample_rate": sample_rate, "seconds": seconds }));
+    } else {
+        let text = std::str::from_utf8(&bytes).context("unsupported preview format")?;
+        meta.insert("snippet".into(), text.chars().take(4000).collect::<String>().into());
+    }
+    Ok(serde_json::Value::Object(meta))
+}
+
 /// Load an inline review preview for `proposal` off the UI thread.
 pub fn load_preview(root: &Path, proposal: &Proposal) -> ReviewPreview {
     let rel = proposal
@@ -522,6 +568,49 @@ mod tests {
             reviewer_note: String::new(),
             created_unix: 0,
         }
+    }
+
+    #[test]
+    fn agent_reads_staged_artifacts_without_changing_them() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let dir = tempfile::tempdir().unwrap();
+        for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+            let p = make_proposal(&format!("item-{i}"), kind, "test");
+            let path = dir.path().join(&p.target_rel_path);
+            assert!(agent_preview(dir.path(), &p, 128).is_err());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = build_local_artifact(&p).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let reply = agent_preview(dir.path(), &p, 128).unwrap();
+            assert_eq!(reply["id"], p.id);
+            match kind {
+                ProposalKind::Concept | ProposalKind::Texture | ProposalKind::Vector => {
+                    let data = reply[apps::mcp_image::MCP_IMAGE_KEY]["data"].as_str().unwrap();
+                    let png = STANDARD.decode(data).unwrap();
+                    let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
+                    assert_eq!(img.width().max(img.height()), 128);
+                }
+                ProposalKind::AudioCue => assert_eq!(reply["audio"]["peaks"].as_array().unwrap().len(), 128),
+                _ => assert!(reply["snippet"].as_str().unwrap().starts_with('{')),
+            }
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn agent_bounds_staged_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = make_proposal("preview", ProposalKind::Vector, "test");
+        p.preview_path = Some("big.svg".into());
+        let path = dir.path().join("big.svg");
+        std::fs::write(&path, br#"<svg xmlns="http://www.w3.org/2000/svg" width="200000" height="50000"/>"#).unwrap();
+        let reply = agent_preview(dir.path(), &p, 128).unwrap();
+        assert_eq!(reply["width"], 128);
+        assert_eq!(reply["height"], 32);
+        std::fs::File::create(&path).unwrap().set_len(MAX_PREVIEW_BYTES + 1).unwrap();
+        assert!(agent_preview(dir.path(), &p, 128).unwrap_err().to_string().contains("too large"));
+        p.preview_path = Some("../outside.svg".into());
+        assert!(agent_preview(dir.path(), &p, 128).is_err());
     }
 
     #[test]

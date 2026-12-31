@@ -13,6 +13,8 @@ use creative::{
 
 };
 use kit::{Stepper, Waveform};
+#[path = "ondel/ops.rs"]
+mod ops;
 #[path = "ondel/playback.rs"]
 mod playback;
 #[path = "ondel/recording.rs"]
@@ -33,7 +35,50 @@ fn fmt_db(db: f32) -> String {
 
 acts! {
     OpenProject { path: String },
+    GetDoc,
+    RenderPreview {
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        region: Option<apps::mcp_image::CropRegion>,
+    },
     AddTrack { name: String },
+    UpdateTrack {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        gain_db: Option<f32>,
+        #[serde(default)]
+        pan: Option<f32>,
+        #[serde(default)]
+        muted: Option<bool>,
+        #[serde(default)]
+        solo: Option<bool>,
+        #[serde(default)]
+        eq_low_db: Option<f32>,
+        #[serde(default)]
+        eq_high_db: Option<f32>,
+        #[serde(default)]
+        trim_start_ms: Option<u64>,
+        #[serde(default)]
+        trim_end_ms: Option<u64>,
+    },
+    RemoveTrack {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    ImportAudio {
+        path: String,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    AnalyzeMix,
     SelectTrack { index: usize },
     SetGain { id: String, gain_db: f32 },
     SetPan { id: String, pan: f32 },
@@ -216,13 +261,19 @@ impl Part for OndelApp {
     const INFO: Info = Info::app("ondel", "Ondel Audio", IconName::Music, Group::Apps, 1160., 740.)
         .commands(&[
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("get-doc", "Returns session sample rate, target LUFS and every track's mix, EQ and trim settings").private(),
+            Command::read("render-preview", "Renders the multitrack waveform and mixer overview as an in-memory PNG image").with(r#"{"max_size":768}"#).private(),
             Command::change("add-track", "Adds an audio track").with(r#"{"name":"Ambience"}"#),
+            Command::change("update-track", "Updates a track's name, gain, pan, mute, solo, EQ or trim in-place").with(r#"{"index":0,"gain_db":-2.0,"pan":0.1,"solo":false,"eq_low_db":1.5,"eq_high_db":0.0}"#),
+            Command::change("remove-track", "Removes an audio track by index or id (undoable)").with(r#"{"index":0}"#),
+            Command::reaches("import-audio", "Imports a WAV/FLAC/MP3/OGG file from disk as a new track", m!("Importa um arquivo de áudio do disco.")).with(r#"{"path":"C:/audio/cue.wav","name":"Cue"}"#),
+            Command::read("analyze-mix", "Computes mixed duration, peak dBFS, RMS and approximate LUFS").private(),
             Command::read("select-track", "Selects a track by index").with(r#"{"index":0}"#),
             Command::change("set-gain", "Sets track gain in dB").with(r#"{"id":"trk-1","gain_db":-3.0}"#),
             Command::change("set-pan", "Sets stereo pan from -1 to 1").with(r#"{"id":"trk-1","pan":0.0}"#),
             Command::change("toggle-mute", "Toggles mute state on a track").with(r#"{"id":"trk-1"}"#),
             Command::change("set-lufs", "Sets mastering loudness target").with(r#"{"target_lufs":-14.0}"#),
-            Command::read("export-bank", "Exports audio bank JSON for Gravora Engine"),
+            Command::read("export-bank", "Exports audio bank JSON for Gravora Engine").private(),
             Command::change("undo", "Undoes the last edit"),
             Command::change("redo", "Redoes the last undone edit"),
         ])
@@ -251,10 +302,21 @@ impl Part for OndelApp {
 
     fn title(&self, _: &gpui::App) -> SharedString { self.files.title(Self::INFO.title()) }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { max_size, region } = act else { return None };
+        if !self.recovery.ready() { return None; }
+        let doc = self.files.committed().clone();
+        let selected = self.selected;
+        let args = ops::PreviewArgs { max_size, region };
+        Some(Box::new(move || ops::render_preview_value(&doc, selected, &args).map_err(Refusal::Failed)))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if !self.recovery.ready() && !matches!(&act, Act::OpenProject { .. }) { return Err(Refusal::Failed(t!("Abrindo").into())); }
         match act {
             Act::OpenProject { path } => return self.restore(Some(path.into()), cx),
+            Act::GetDoc => return Ok(ops::doc_summary(self.files.committed(), self.selected)),
+            Act::RenderPreview { .. } => return Err(Refusal::Failed("preview requires a background request".into())),
             Act::AddTrack { name } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
@@ -266,6 +328,58 @@ impl Part for OndelApp {
                 self.selected = Some(next.tracks.len() - 1);
                 self.files.history_mut().push("add-track", Actor::Human, next);
             }
+            Act::UpdateTrack { index, id, name, gain_db, pan, muted, solo, eq_low_db, eq_high_db, trim_start_ms, trim_end_ms } => {
+                let mut next = self.files.committed().clone();
+                let ti = ops::resolve_track(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let t = &mut next.tracks[ti];
+                if let Some(n) = name.filter(|s| !s.trim().is_empty()) { t.name = n.trim().to_owned(); }
+                if let Some(v) = gain_db { t.gain_db = v.clamp(-60.0, 12.0); }
+                if let Some(v) = pan { t.pan = v.clamp(-1.0, 1.0); }
+                if let Some(v) = muted { t.muted = v; }
+                if let Some(v) = solo { t.solo = v; }
+                if let Some(v) = eq_low_db { t.eq_low_db = v.clamp(-12.0, 12.0); }
+                if let Some(v) = eq_high_db { t.eq_high_db = v.clamp(-12.0, 12.0); }
+                if let Some(v) = trim_start_ms { t.trim_start_ms = v; }
+                if let Some(v) = trim_end_ms { t.trim_end_ms = (v > 0).then_some(v); }
+                self.selected = Some(ti);
+                self.files.history_mut().push("update-track", Actor::Human, next);
+            }
+            Act::RemoveTrack { index, id } => {
+                let mut next = self.files.committed().clone();
+                let ti = ops::resolve_track(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let removed = next.tracks.remove(ti);
+                next.sources.remove(&removed.id);
+                self.selected = (!next.tracks.is_empty()).then(|| ti.min(next.tracks.len() - 1));
+                self.files.history_mut().push("remove-track", Actor::Human, next);
+            }
+            Act::ImportAudio { path, name } => {
+                let p = std::path::Path::new(&path);
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+                let bytes = std::fs::read(p).map_err(|e| Refusal::Failed(e.to_string()))?;
+                let decoded = recording::decode(&bytes, &ext).map_err(|e| Refusal::Failed(format!("{e:#}")))?;
+                let mut next = self.files.committed().clone();
+                if next.sources.is_empty() {
+                    next.sample_rate_hz = decoded.sample_rate_hz;
+                }
+                let track_name = name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| p.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+                if let Some((_, src)) = decoded.sources.into_iter().next() {
+                    let id = (next.tracks.len() + 1..)
+                        .map(|n| format!("trk-{n}"))
+                        .find(|cand| next.tracks.iter().all(|t| t.id != *cand))
+                        .unwrap_or_else(|| format!("trk-{}", next.tracks.len() + 1));
+                    next.sources.insert(id.clone(), src);
+                    next.tracks.push(AudioTrack { id: id.clone(), name: track_name, ..Default::default() });
+                    let idx = next.tracks.len() - 1;
+                    self.selected = Some(idx);
+                    self.files.history_mut().push("import-audio", Actor::Human, next);
+                    self.checkpoint(window, cx);
+                    return Ok(serde_json::json!({ "index": idx, "id": id }));
+                }
+                return Err(Refusal::Failed("no audio decoded".into()));
+            }
+            Act::AnalyzeMix => return ops::analyze_mix(self.files.committed()).map_err(Refusal::Failed),
             Act::SelectTrack { index } => {
                 if index < self.files.committed().tracks.len() {
                     self.selected = Some(index);

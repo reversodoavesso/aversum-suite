@@ -26,7 +26,8 @@ Windows, e a Agorel Central traz as versões novas quando você pedir.
 | **Rumo** | Navegador sobre o WebView2 da Microsoft, com cofre do Bitwarden e favoritos sincronizados com criptografia |
 | **Editor de texto**, **Notas** | Texto puro em abas; notas guardadas como arquivos `.txt` |
 | **Calendário**, **Relógio**, **Calculadora** | Eventos escritos em palavras comuns e calendários da web; alarmes e timers; contas e conversões como texto |
-| **Imagens**, **Desenho**, **Leitor de PDF** | Ver e ajustar imagens, desenhar sobre elas, ler e pesquisar PDFs |
+| **Imagens**, **Desenho**, **Captura** | Editar imagens, anotar capturas, gravar a tela, reconhecer texto e identificar cores |
+| **Documentos** | Ler PDFs, Markdown, EPUB, arquivos do Office, planilhas, apresentações e quadrinhos |
 | **Vídeo e música**, **Gravador de som**, **Câmera** | Tocar com legendas, gravar o microfone ou o PC, tirar fotos e filmar |
 | **Downloads** | Busca em várias fontes de uma vez, baixa arquivos e torrents para a pasta de cada categoria e compartilha os seus; dá para assistir a um filme enquanto ele chega |
 | **Enviar por perto** | Arquivos para aparelhos da mesma rede, com criptografia e sem servidor |
@@ -73,10 +74,10 @@ compilar: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md), em inglês.
 ## O que ainda falta
 
 - Programas assinados com um certificado que o Windows conheça
-- Histórico da área de transferência, captura de tela, áreas de trabalho virtuais, busca no disco inteiro e um Dock em cada monitor
-- Tomar o lugar do Explorer como shell do Windows
+- Áreas de trabalho virtuais, busca no disco inteiro, Dock em cada monitor e arrastar e soltar na área de trabalho
+- Validação do shell opcional em uma sessão sem o Explorer
 
-A lista completa está em [docs/shell-roadmap.md](docs/shell-roadmap.md).
+O [roadmap da suíte](docs/roadmap.md) reúne as frentes do shell, utilitários do Windows, Creative, agentes, Documentos, kit de desenvolvimento e distribuição.
 
 ## Leia também (em inglês)
 

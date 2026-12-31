@@ -1415,6 +1415,20 @@ impl<'a> Painter<'a> {
         self.shape_view(vec![r.min, Vec2::new(r.max.x, r.min.y), r.max, Vec2::new(r.min.x, r.max.y)], fill, stroke);
     }
 
+    /// A raster image mapped onto world rectangle `rect`.
+    pub fn image(&mut self, rect: Rect2, image: &std::sync::Arc<gpui::RenderImage>) {
+        let r = self.camera.world_rect_to_view(rect);
+        if !view2d::rect_intersects_rect(r, self.clip) || r.width() <= 0.0 || r.height() <= 0.0 {
+            return;
+        }
+        self.flush();
+        let bounds = Bounds {
+            origin: point(px(self.origin.x + r.min.x), px(self.origin.y + r.min.y)),
+            size: size(px(r.width()), px(r.height())),
+        };
+        let _ = self.window.paint_image(bounds, bounds, gpui::Corners::default(), image.clone(), 0, false);
+    }
+
     /// A circle of `radius` world units, filled and/or outlined.
     pub fn circle(&mut self, center: Vec2, radius: f32, fill: Option<Hsla>, stroke: Option<Stroke>) {
         self.ellipse(center, radius, radius, fill, stroke);

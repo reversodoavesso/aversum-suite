@@ -26,6 +26,21 @@ use gpui::{AnyElement, AppContext as _, InteractiveElement, StyledImage};
 
 acts! {
     OpenProject { path: String },
+    ListProposals,
+    RenderPreview {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        max_size: Option<u32>,
+    },
+    GeneratePreview {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+    },
     Submit { id: String, agent_name: String, prompt: String, target_rel_path: String },
     SelectProposal { index: usize },
     Approve { id: String, note: String },
@@ -69,6 +84,9 @@ impl Part for IgneraApp {
     const INFO: Info = Info::app("ignera", "Ignera Muse", IconName::Sparkles, Group::Apps, 1080., 720.)
         .commands(&[
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("list-proposals", "Lists all proposals in the approval queue with status, prompt and paths").private(),
+            Command::read("render-preview", "Returns the staged preview image of a proposal as an in-memory PNG image").with(r#"{"index":0,"max_size":768}"#).private(),
+            Command::change("generate-preview", "Generates a staged preview artifact for a proposal").with(r#"{"index":0}"#),
             Command::change("submit", "Queues a new AI proposal awaiting human approval").with(r#"{"id":"p-1","agent_name":"local","prompt":"harbor fog","target_rel_path":"raw/surfaces/fog.png"}"#),
             Command::read("select-proposal", "Selects a proposal by index").with(r#"{"index":0}"#),
             Command::change("approve", "Approves a pending proposal").with(r#"{"id":"p-1","note":"ok"}"#),
@@ -103,17 +121,77 @@ impl Part for IgneraApp {
         !self.busy
     }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { index, id, max_size } = act else { return None };
+        if self.busy { return None; }
+        let proposal = if let Some(pid) = id.as_deref().filter(|s| !s.trim().is_empty()) {
+            self.queue.proposals.iter().find(|p| p.id == pid)
+        } else {
+            index.or(self.selected).and_then(|i| self.queue.proposals.get(i))
+        }.cloned();
+        let root = self.preview_root();
+        let limit = max_size.unwrap_or(768).clamp(64, 1920);
+        Some(Box::new(move || {
+            let prop = proposal.ok_or_else(|| Refusal::Failed("proposal not found".into()))?;
+            provider::agent_preview(&root, &prop, limit).map_err(|e| Refusal::Failed(format!("{e:#}")))
+        }))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.busy { return failed(t!("Salvando")); }
         if let Act::OpenProject { path } = act {
             self.open(Some(path.into()), window, cx);
             return done();
         }
+        if let Act::ListProposals = act {
+            let items: Vec<serde_json::Value> = self
+                .queue
+                .proposals
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    serde_json::json!({
+                        "index": i,
+                        "id": p.id,
+                        "agent_name": p.agent_name,
+                        "kind": p.kind,
+                        "prompt": p.prompt,
+                        "target_rel_path": p.target_rel_path,
+                        "preview_path": p.preview_path,
+                        "status": p.status,
+                        "reviewer_note": p.reviewer_note,
+                        "selected": self.selected == Some(i),
+                    })
+                })
+                .collect();
+            return Ok(serde_json::json!({
+                "pending": self.queue.pending_count(),
+                "selected": self.selected,
+                "proposals": items,
+            }));
+        }
+        if matches!(act, Act::RenderPreview { .. }) {
+            // This command is only available through the host's background read path.
+            return Err(Refusal::Failed("preview requires a background request".into()));
+        }
+        if let Act::GeneratePreview { index, id } = act {
+            let idx = if let Some(pid) = id.as_deref().filter(|s| !s.trim().is_empty()) {
+                self.queue.proposals.iter().position(|p| p.id == pid)
+            } else {
+                index.or(self.selected)
+            };
+            let Some(i) = idx.filter(|&i| i < self.queue.proposals.len()) else {
+                return Err(Refusal::Failed("proposal not found".into()));
+            };
+            self.selected = Some(i);
+            self.generate_preview(i, window, cx);
+            return done();
+        }
         let Some(file) = self.file.clone() else { return failed(t!("Abrir de novo")); };
         let mut next = self.queue.clone();
         let mut select = self.selected;
         match act {
-            Act::OpenProject { .. } => unreachable!(),
+            Act::OpenProject { .. } | Act::ListProposals | Act::RenderPreview { .. } | Act::GeneratePreview { .. } => unreachable!(),
             Act::Submit { id, agent_name, prompt, target_rel_path } => {
                 if id.trim().is_empty() { return failed(t!("Erro")); }
                 let kind = provider::kind_from_path(&target_rel_path, self.new_kind);

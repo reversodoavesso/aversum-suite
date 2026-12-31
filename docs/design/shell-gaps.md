@@ -193,3 +193,23 @@ keyboard hook with Win+E / Win+D, the Win+mouse and secure-desktop cases, and ev
 `cargo run --offline -p rf-win --example shell_gaps_probe` (windowless, read-only except for temp files it creates and removes): prints whether a shell window
 exists, the minimized-windows metrics, the plan of each file operation with and without a shell, the no-shell paths run for real on temp files, and the
 activation manager's answer for an id that is no app.
+
+## 2026-12-30 probe log & `ms-settings:` URI inventory
+
+Run with `cargo run --profile fast -p rf-win --example shell_gaps_probe` (exit 0) and `cargo test --profile fast -p rf-win --lib` (3,118 passed, 0 failed, 61 ignored) on Windows x86-64 with Explorer running:
+
+- `shell window exists: true`, `shell now: Explorer`
+- `minimized-windows metrics readable: true; hide bit set: Some(true)`
+- No-shell plan: `Rename` (`Own`), `PermanentDelete` (`Own`), `RecycleDelete` (`Refuse`), `Copy` (`Refuse`), `Move` (`Refuse`), `RestoreFromBin` (`Own`), `DeleteFromBin` (`Own`)
+- Temp-folder execution under simulated no-shell mode: `rename a.txt -> b.txt` in `546µs`; `RecycleDelete` safely refused with file preserved; `copy` through shell engine refused; `permanent delete` in `1.4473ms`
+- Activation manager for non-existent package ID: `Err("activation: Package was not found. (0x80073CF1)")` in `68.0525ms`
+
+`ms-settings:` URIs referenced across `crates/apps/src/bin/settings/*.rs` and `crates/apps/src/bin/dock/*.rs` (queued for live verification without Explorer under shell row `5.9` in a disposable VM):
+
+- `ms-settings:`
+- `ms-settings:bluetooth`
+- `ms-settings:defaultapps`
+- `ms-settings:display`
+- `ms-settings:network`
+- `ms-settings:sound`
+- `ms-settings:taskbar`

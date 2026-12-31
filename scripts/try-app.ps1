@@ -17,10 +17,13 @@ public static class TryApp {
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, Visit v, IntPtr l);
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr w, out int pid);
   [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr w);
+  [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr w);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr wp, System.Text.StringBuilder text);
   [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr w, int id);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr wp, string text);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr wp, IntPtr lp);
   static string Class(IntPtr w) {
     var b = new System.Text.StringBuilder(128);
     GetClassName(w,b,128);
@@ -35,10 +38,26 @@ public static class TryApp {
       if (process != pid || Class(dialog)!="#32770" || !IsWindowVisible(dialog)) return true;
       IntPtr ok=GetDlgItem(dialog,1);
       if (ok==IntPtr.Zero) return true;
+      int edits=0;
+      EnumChildWindows(dialog,(w,unused) => {
+        if (Class(w)=="Edit" && IsWindowVisible(w)) edits++;
+        return true;
+      }, IntPtr.Zero);
       EnumChildWindows(dialog,(w,unused) => {
         if (Class(w)=="Edit" || Class(w)=="ComboBox" || Class(w)=="ComboBoxEx32") Seen+=Class(w)+":"+GetDlgCtrlID(w)+":"+IsWindowVisible(w)+" ";
-        if ((GetDlgCtrlID(w)==1001 || GetDlgCtrlID(w)==1148) && Class(w)=="Edit" && IsWindowVisible(w)) {
-          if (SendMessage(w,12,IntPtr.Zero,path)!=IntPtr.Zero)
+        // Modern pickers sometimes expose the combo as ID 0. Reject ambiguous edits.
+        if (Class(w)=="Edit" && IsWindowVisible(w) &&
+            (GetDlgCtrlID(w)==1148 || GetDlgCtrlID(GetParent(w))==1148 ||
+             (edits==1 && GetDlgCtrlID(w)==1001 && Class(GetParent(w))=="ComboBox"))) {
+          System.Threading.Thread.Sleep(400);
+          // Replacing the selection notifies the picker of the edit. WM_SETTEXT alone
+          // can leave the picker's internal file name at the original suggestion.
+          SendMessage(w,0xB1,IntPtr.Zero,new IntPtr(-1));
+          SendMessage(w,0xC2,new IntPtr(1),path);
+          System.Threading.Thread.Sleep(200);
+          var actual = new System.Text.StringBuilder(path.Length + 2);
+          SendMessage(w,13,new IntPtr(actual.Capacity),actual);
+          if (actual.ToString()==path)
             done=PostMessage(ok,0xF5,IntPtr.Zero,IntPtr.Zero);
         }
         return !done;
@@ -163,10 +182,17 @@ try {
             'button' { $win.FindFirst($All, (New-Object Windows.Automation.AndCondition (New-Object Windows.Automation.PropertyCondition $A::AutomationIdProperty, $what), (New-Object Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([Windows.Automation.ControlType]::Button)))).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
             'press' {
                 $e = Find $what; $way = $null
+                # File commands stay disabled until the previous background operation settles.
+                for ($attempt = 0; $attempt -lt 40 -and !$e.Current.IsEnabled; $attempt++) {
+                    Start-Sleep -Milliseconds 100
+                    $e = Find $what
+                }
+                if (!$e.Current.IsEnabled) { throw "$what is still disabled" }
                 if ($e.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$way)) { $way.Invoke() }
                 elseif ($e.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$way)) { $way.Expand() }
                 elseif ($e.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$way)) { $way.Toggle() }
-                else { $e.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+                elseif ($e.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$way)) { $way.Select() }
+                else { throw "$what has no press action ($($e.Current.ControlType.ProgrammaticName))" }
             }
             'type' { Set-Value ($win.FindFirst($All, (New-Object Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([Windows.Automation.ControlType]::Edit)))) $what }
             'set' { $id, $text = $what -split '=', 2; Set-Value (Find $id) $text }

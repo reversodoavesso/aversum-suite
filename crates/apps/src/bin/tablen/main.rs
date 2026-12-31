@@ -21,10 +21,59 @@ use suite::prelude::*;
 
 acts! {
     OpenProject { path: String },
+    GetDoc,
+    RenderPreview {
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        region: Option<apps::mcp_image::CropRegion>,
+    },
     AddTable { name: String, columns: Vec<String> },
+    AddColumn { table_index: usize, name: String },
     AddRow { table_index: usize, values: BTreeMap<String, Value> },
+    RemoveRow { table_index: usize, row_index: usize },
+    RemoveTable { table_index: usize },
+    SortTable {
+        table_index: usize,
+        column_index: usize,
+        #[serde(default)]
+        descending: Option<bool>,
+    },
     AddDialogue { id: String, speaker: String, line: String },
+    UpdateDialogue {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        speaker: Option<String>,
+        #[serde(default)]
+        line: Option<String>,
+        #[serde(default)]
+        next_id: Option<String>,
+        #[serde(default)]
+        choices: Option<Vec<creative::bridge::DialogueChoice>>,
+        #[serde(default)]
+        condition: Option<String>,
+        #[serde(default)]
+        effects: Option<Vec<String>>,
+        #[serde(default)]
+        tags: Option<Vec<String>>,
+        #[serde(default)]
+        notes: Option<String>,
+    },
+    RemoveDialogue {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+    },
     SetCell { table: usize, row: usize, column: usize, text: String },
+    Batch {
+        ops: Vec<Value>,
+        #[serde(default)]
+        preview: Option<bool>,
+    },
     Validate,
     SelectTab { index: usize },
     Export,
@@ -50,6 +99,7 @@ struct TablenApp {
 impl EventEmitter<Note> for TablenApp {}
 
 mod graph;
+mod ops;
 mod workbook;
 
 fn import_table(data: &[u8], delimiter: char) -> anyhow::Result<CodexDoc> {
@@ -154,13 +204,22 @@ impl Part for TablenApp {
     const INFO: Info = Info::app("tablen", "Tablen Codex", IconName::BookOpen, Group::Apps, 1140., 740.)
         .commands(&[
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("get-doc", "Returns all tables, rows, columns and full branching dialogue entries").private(),
+            Command::read("render-preview", "Renders the dialogue graph or table overview as an in-memory PNG preview image").with(r#"{"max_size":768}"#).private(),
             Command::change("add-table", "Adds a balancing data table").with(r#"{"name":"items","columns":["id","price","total"]}"#),
+            Command::change("add-column", "Appends a column to an existing table").with(r#"{"table_index":0,"name":"rarity"}"#),
             Command::change("add-row", "Appends a row to a balancing table").with(r#"{"table_index":0,"values":{"id":"rope","price":10,"total":"=price * 2"}}"#),
+            Command::change("remove-row", "Removes a row from a table by index (undoable)").with(r#"{"table_index":0,"row_index":0}"#),
+            Command::change("remove-table", "Removes a table by index (undoable)").with(r#"{"table_index":0}"#),
+            Command::change("sort-table", "Sorts a table by column index").with(r#"{"table_index":0,"column_index":0,"descending":false}"#),
             Command::change("add-dialogue", "Adds a narrative dialogue entry").with(r#"{"id":"d01","speaker":"Captain","line":"Ready."}"#),
+            Command::change("update-dialogue", "Updates speaker, line, next_id, choices, condition, effects, tags or notes on a dialogue entry").with(r#"{"id":"d01","next_id":"d02","choices":[{"text":"Yes","next_id":"d02"}]}"#),
+            Command::change("remove-dialogue", "Removes a dialogue entry by index or id (undoable)").with(r#"{"id":"d01"}"#),
             Command::change("set-cell", "Updates a zero-based cell with a value or formula").with(r#"{"table":0,"row":0,"column":0,"text":"12"}"#),
-            Command::read("validate", "Validates dialogue links and duplicate IDs"),
+            Command::change("batch", "Atomically applies multiple table and dialogue ops in one undo step").with(r#"{"ops":[{"op":"add-dialogue","id":"d01","speaker":"Hero","line":"Hi."}],"preview":true}"#).private(),
+            Command::read("validate", "Validates dialogue links and duplicate IDs").private(),
             Command::read("select-tab", "Switches active Codex tab").with(r#"{"index":0}"#),
-            Command::read("export", "Exports Gravora Engine codex JSON with evaluated formulas"),
+            Command::read("export", "Exports Gravora Engine codex JSON with evaluated formulas").private(),
             Command::change("undo", "Undoes the last edit"),
             Command::change("redo", "Redoes the last undone edit"),
         ])
@@ -193,15 +252,31 @@ impl Part for TablenApp {
 
     fn title(&self, _: &gpui::App) -> SharedString { self.files.title(Self::INFO.title()) }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { max_size, region } = act else { return None };
+        if !self.recovery.ready() { return None; }
+        let doc = self.files.committed().clone();
+        let args = ops::PreviewArgs { max_size, region };
+        Some(Box::new(move || ops::render_preview_value(&doc, &args).map_err(Refusal::Failed)))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if !self.recovery.ready() && !matches!(&act, Act::OpenProject { .. }) { return Err(Refusal::Failed(t!("Abrindo").into())); }
         match act {
             Act::OpenProject { path } => return self.restore(Some(path.into()), cx),
+            Act::GetDoc => return Ok(ops::doc_summary(self.files.committed(), self.active_tab)),
+            Act::RenderPreview { .. } => return Err(Refusal::Failed("preview requires a background request".into())),
             Act::AddTable { name, columns } => {
                 let mut next = self.files.committed().clone();
                 next.add_table(name, columns);
                 self.active_tab = 0;
                 self.files.history_mut().push("add-table", Actor::Human, next);
+            }
+            Act::AddColumn { table_index, name } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({ "op": "add-column", "table_index": table_index, "name": name });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("add-column", Actor::Human, next);
             }
             Act::AddRow { table_index, values } => {
                 let mut next = self.files.committed().clone();
@@ -211,11 +286,50 @@ impl Part for TablenApp {
                 t.rows.push(values);
                 self.files.history_mut().push("add-row", Actor::Human, next);
             }
+            Act::RemoveRow { table_index, row_index } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({ "op": "remove-row", "table_index": table_index, "row_index": row_index });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("remove-row", Actor::Human, next);
+            }
+            Act::RemoveTable { table_index } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({ "op": "remove-table", "table_index": table_index });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("remove-table", Actor::Human, next);
+            }
+            Act::SortTable { table_index, column_index, descending } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({ "op": "sort-table", "table_index": table_index, "column_index": column_index, "descending": descending.unwrap_or(false) });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("sort-table", Actor::Human, next);
+            }
             Act::AddDialogue { id, speaker, line } => {
                 let mut next = self.files.committed().clone();
                 self.active_tab = 1;
                 next.add_dialogue(id, speaker, line, None);
                 self.files.history_mut().push("add-dialogue", Actor::Human, next);
+            }
+            Act::UpdateDialogue { index, id, speaker, line, next_id, choices, condition, effects, tags, notes } => {
+                let mut next = self.files.committed().clone();
+                let di = ops::resolve_dialogue(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let entry = &mut next.dialogues[di];
+                if let Some(s) = speaker { entry.speaker = s; }
+                if let Some(l) = line { entry.line = l; }
+                if let Some(n) = next_id { entry.next_id = (!n.trim().is_empty()).then_some(n); }
+                if let Some(c) = choices { entry.choices = c; }
+                if let Some(c) = condition { entry.condition = (!c.trim().is_empty()).then_some(c); }
+                if let Some(e) = effects { entry.effects = e; }
+                if let Some(t) = tags { entry.tags = t; }
+                if let Some(n) = notes { entry.notes = n; }
+                self.active_tab = 1;
+                self.files.history_mut().push("update-dialogue", Actor::Human, next);
+            }
+            Act::RemoveDialogue { index, id } => {
+                let mut next = self.files.committed().clone();
+                let di = ops::resolve_dialogue(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                next.dialogues.remove(di);
+                self.files.history_mut().push("remove-dialogue", Actor::Human, next);
             }
             Act::SetCell { table, row, column, text } => {
                 let mut next = self.files.committed().clone();
@@ -224,6 +338,20 @@ impl Part for TablenApp {
                 self.files.history_mut().push("set-cell", Actor::Human, next);
                 self.editing = None;
                 self.range_end = None;
+            }
+            Act::Batch { ops: steps, preview } => {
+                let next = ops::run_atomic_batch(self.files.committed(), &steps).map_err(|e| Refusal::Wrong(format!("batch not applied: {e}")))?;
+                let changed = next != *self.files.committed();
+                let reply = apps::mcp_image::batch_reply(steps.len(), changed, preview, || {
+                    ops::render_preview_value(&next, &ops::PreviewArgs::default())
+                }).map_err(Refusal::Failed)?;
+                if changed {
+                    self.editing = None;
+                    self.range_end = None;
+                    self.files.history_mut().push("batch", Actor::Human, next);
+                    self.checkpoint(window, cx);
+                }
+                return Ok(reply);
             }
             Act::Validate => {
                 self.active_tab = 2;

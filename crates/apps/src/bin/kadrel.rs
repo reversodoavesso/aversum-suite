@@ -23,11 +23,91 @@ const FPS_PRESETS: [f32; 3] = [24.0, 30.0, 60.0];
 
 acts! {
     OpenProject { path: String },
+    GetDoc,
+    RenderPreview {
+        #[serde(default)]
+        time_ms: Option<u64>,
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        region: Option<apps::mcp_image::CropRegion>,
+        #[serde(default)]
+        grid: Option<bool>,
+    },
     AddClip { track: String, start_ms: u64, duration_ms: u64, label: String },
+    UpdateClip {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        track: Option<String>,
+        #[serde(default)]
+        start_ms: Option<u64>,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        opacity: Option<f32>,
+        #[serde(default)]
+        trim_in_ms: Option<u64>,
+    },
+    RemoveClip {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    SplitClip {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        at_ms: Option<u64>,
+    },
+    SetKeyframe {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        time_ms: u64,
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        scale: Option<f32>,
+        #[serde(default)]
+        opacity: Option<f32>,
+    },
+    RemoveKeyframe {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        time_ms: u64,
+    },
     SelectClip { index: usize },
     AddCaption { start_ms: u64, end_ms: u64, text: String },
+    UpdateCaption {
+        index: usize,
+        #[serde(default)]
+        start_ms: Option<u64>,
+        #[serde(default)]
+        end_ms: Option<u64>,
+        #[serde(default)]
+        text: Option<String>,
+    },
+    RemoveCaption { index: usize },
     Seek { ms: u64 },
     SetFps { fps: f32 },
+    Batch {
+        ops: Vec<serde_json::Value>,
+        #[serde(default)]
+        preview: Option<bool>,
+    },
     ExportSrt,
     ExportCutscene,
     Undo,
@@ -48,6 +128,8 @@ struct KadrelApp {
 
 impl EventEmitter<Note> for KadrelApp {}
 
+#[path = "kadrel/ops.rs"]
+mod ops;
 #[path = "kadrel/subtitles.rs"]
 mod subtitles;
 #[path = "kadrel/render.rs"]
@@ -63,6 +145,7 @@ impl DocApp for KadrelApp {
         Format::export(m!("Exportar cutscene"), "cutscene.json", |doc| Ok(serde_json::to_vec_pretty(&compile_cutscene(doc))?)),
         Format::new(m!("Legenda"), "vtt", |doc| subtitles::encode(doc, true), |data| subtitles::decode(data, true)),
         Format::export(m!("Exportar GIF"), "gif", |doc| render::encode_gif(doc, None)),
+        Format::export(m!("Exportar MP4"), "mp4", |doc| render::encode_mp4(doc, None)),
         Format::export(m!("Imagem"), "png", |doc| render::encode_frame_png(doc, None, 0)),
     ];
 
@@ -351,13 +434,23 @@ impl Part for KadrelApp {
     const INFO: Info = Info::app("kadrel", "Kadrel Motion", IconName::Film, Group::Apps, 1220., 760.)
         .commands(&[
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("get-doc", "Returns timeline fps, duration, playhead, clips, keyframes and captions").private(),
+            Command::read("render-preview", "Renders the frame at time_ms (or current playhead) as an in-memory PNG image").with(r#"{"time_ms":500,"max_size":768}"#).private(),
             Command::change("add-clip", "Adds a clip to the timeline").with(r#"{"track":"camera","start_ms":0,"duration_ms":2000,"label":"Intro"}"#),
+            Command::change("update-clip", "Updates a clip's track, timing, label, opacity or trim in-place").with(r#"{"index":0,"duration_ms":3000,"opacity":0.9}"#),
+            Command::change("remove-clip", "Removes a clip by index or id (undoable)").with(r#"{"index":0}"#),
+            Command::change("split-clip", "Splits a clip at at_ms (or current playhead)").with(r#"{"index":0,"at_ms":1000}"#),
+            Command::change("set-keyframe", "Creates or updates a transform keyframe on a clip").with(r#"{"index":0,"time_ms":500,"x":40.0,"y":0.0,"scale":1.2,"opacity":1.0}"#),
+            Command::change("remove-keyframe", "Removes a keyframe at time_ms from a clip").with(r#"{"index":0,"time_ms":500}"#),
             Command::read("select-clip", "Selects a timeline clip by index").with(r#"{"index":0}"#),
             Command::change("add-caption", "Adds a timed caption cue").with(r#"{"start_ms":0,"end_ms":1500,"text":"Amanhecer"}"#),
+            Command::change("update-caption", "Updates a caption cue's timing or text").with(r#"{"index":0,"text":"Novo texto"}"#),
+            Command::change("remove-caption", "Removes a caption cue by index (undoable)").with(r#"{"index":0}"#),
             Command::read("seek", "Moves the playhead in milliseconds").with(r#"{"ms":500}"#),
             Command::change("set-fps", "Sets sequence frame rate").with(r#"{"fps":30.0}"#),
-            Command::read("export-srt", "Exports captions as SubRip (.srt)"),
-            Command::read("export-cutscene", "Exports cutscene JSON for Gravora Engine"),
+            Command::change("batch", "Atomically applies multiple timeline ops in one undo step").with(r#"{"ops":[{"op":"add-clip","track":"camera","start_ms":0,"duration_ms":2000,"label":"Intro"}],"preview":true}"#).private(),
+            Command::read("export-srt", "Exports captions as SubRip (.srt)").private(),
+            Command::read("export-cutscene", "Exports cutscene JSON for Gravora Engine").private(),
             Command::change("undo", "Undoes the last edit"),
             Command::change("redo", "Redoes the last undone edit"),
         ])
@@ -387,16 +480,70 @@ impl Part for KadrelApp {
 
     fn title(&self, _: &gpui::App) -> SharedString { self.files.title(Self::INFO.title()) }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { time_ms, max_size, region, grid } = act else { return None };
+        if !self.recovery.ready() { return None; }
+        let doc = self.files.committed().clone();
+        let root = self.project.as_ref().map(|p| p.root.clone());
+        let time = self.playhead_ms;
+        let args = ops::PreviewArgs { time_ms, max_size, region, grid };
+        Some(Box::new(move || ops::render_preview_value(&doc, root.as_deref(), time, &args).map_err(Refusal::Failed)))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if !self.recovery.ready() && !matches!(&act, Act::OpenProject { .. }) { return Err(Refusal::Failed(t!("Abrindo").into())); }
         match act {
             Act::OpenProject { path } => return self.restore(Some(path.into()), cx),
+            Act::GetDoc => return Ok(ops::doc_summary(self.files.committed(), self.playhead_ms, self.selected_clip)),
+            Act::RenderPreview { .. } => return Err(Refusal::Failed("preview requires a background request".into())),
             Act::AddClip { track, start_ms, duration_ms, label } => {
                 let mut next = self.files.committed().clone();
                 let id = format!("clip-{}", next.clips.len() + 1);
                 next.clips.push(MotionClip { id, track, start_ms, duration_ms, asset_id: None, label, ..Default::default() });
                 self.selected_clip = Some(next.clips.len() - 1);
                 self.files.history_mut().push("add-clip", Actor::Human, next);
+            }
+            Act::UpdateClip { index, id, track, start_ms, duration_ms, label, opacity, trim_in_ms } => {
+                let mut next = self.files.committed().clone();
+                let ci = ops::resolve_clip(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let c = &mut next.clips[ci];
+                if let Some(v) = track { c.track = v; }
+                if let Some(v) = start_ms { c.start_ms = v; }
+                if let Some(v) = duration_ms { c.duration_ms = v.max(1); }
+                if let Some(v) = label { c.label = v; }
+                if let Some(v) = opacity { c.opacity = v.clamp(0.0, 1.0); }
+                if let Some(v) = trim_in_ms { c.trim_in_ms = v; }
+                self.selected_clip = Some(ci);
+                self.files.history_mut().push("update-clip", Actor::Human, next);
+            }
+            Act::RemoveClip { index, id } => {
+                let mut next = self.files.committed().clone();
+                let ci = ops::resolve_clip(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                next.clips.remove(ci);
+                self.selected_clip = (!next.clips.is_empty()).then(|| ci.min(next.clips.len() - 1));
+                self.playhead_ms = self.playhead_ms.min(next.duration_ms());
+                self.files.history_mut().push("remove-clip", Actor::Human, next);
+            }
+            Act::SplitClip { index, id, at_ms } => {
+                let mut next = self.files.committed().clone();
+                let ci = ops::resolve_clip(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let right = ops::split_clip_at(&mut next, ci, at_ms.unwrap_or(self.playhead_ms))
+                    .map_err(Refusal::Wrong)?;
+                self.selected_clip = Some(right);
+                self.files.history_mut().push("split-clip", Actor::Human, next);
+            }
+            Act::SetKeyframe { index, id, time_ms, x, y, scale, opacity } => {
+                let mut next = self.files.committed().clone();
+                let ci = ops::resolve_clip(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                ops::apply_set_keyframe(&mut next, ci, time_ms, x, y, scale, opacity).map_err(Refusal::Wrong)?;
+                self.selected_clip = Some(ci);
+                self.files.history_mut().push("set-keyframe", Actor::Human, next);
+            }
+            Act::RemoveKeyframe { index, id, time_ms } => {
+                let mut next = self.files.committed().clone();
+                let ci = ops::resolve_clip(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                next.clips[ci].keyframes.retain(|k| k.time_ms != time_ms);
+                self.files.history_mut().push("remove-keyframe", Actor::Human, next);
             }
             Act::SelectClip { index } => {
                 if index < self.files.committed().clips.len() {
@@ -411,6 +558,27 @@ impl Part for KadrelApp {
                 next.captions.push(CaptionCue { start_ms, end_ms, text });
                 self.files.history_mut().push("add-caption", Actor::Human, next);
             }
+            Act::UpdateCaption { index, start_ms, end_ms, text } => {
+                let mut next = self.files.committed().clone();
+                let cap = next.captions.get_mut(index).ok_or_else(|| Refusal::Wrong("caption index out of range".into()))?;
+                let s = start_ms.unwrap_or(cap.start_ms);
+                let e = end_ms.unwrap_or(cap.end_ms);
+                if e <= s {
+                    return Err(Refusal::Wrong("caption end_ms must exceed start_ms".into()));
+                }
+                cap.start_ms = s;
+                cap.end_ms = e;
+                if let Some(txt) = text { cap.text = txt; }
+                self.files.history_mut().push("update-caption", Actor::Human, next);
+            }
+            Act::RemoveCaption { index } => {
+                let mut next = self.files.committed().clone();
+                if index >= next.captions.len() {
+                    return Err(Refusal::Wrong("caption index out of range".into()));
+                }
+                next.captions.remove(index);
+                self.files.history_mut().push("remove-caption", Actor::Human, next);
+            }
             Act::Seek { ms } => {
                 self.playhead_ms = ms.min(self.files.committed().duration_ms());
             }
@@ -418,6 +586,26 @@ impl Part for KadrelApp {
                 let mut next = self.files.committed().clone();
                 next.fps = fps.clamp(1.0, 240.0);
                 self.files.history_mut().push("set-fps", Actor::Human, next);
+            }
+            Act::Batch { ops: steps, preview } => {
+                let (next, sel) = ops::run_atomic_batch(self.files.committed(), self.playhead_ms, self.selected_clip, &steps)
+                    .map_err(|e| Refusal::Wrong(format!("batch not applied: {e}")))?;
+                let changed = next != *self.files.committed();
+                let reply = apps::mcp_image::batch_reply(steps.len(), changed, preview, || {
+                    ops::render_preview_value(
+                        &next,
+                        self.project.as_ref().map(|p| p.root.as_path()),
+                        self.playhead_ms.min(next.duration_ms()),
+                        &ops::PreviewArgs::default(),
+                    )
+                }).map_err(Refusal::Failed)?;
+                if changed {
+                    self.selected_clip = sel;
+                    self.playhead_ms = self.playhead_ms.min(next.duration_ms());
+                    self.files.history_mut().push("batch", Actor::Human, next);
+                    self.checkpoint(window, cx);
+                }
+                return Ok(reply);
             }
             Act::ExportSrt => {
                 return Ok(serde_json::json!({ "srt": export_srt(self.files.committed()) }));

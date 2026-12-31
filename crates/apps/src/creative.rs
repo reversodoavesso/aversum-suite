@@ -1387,7 +1387,11 @@ pub trait DocApp: Part {
         let path = args.into_iter().next().map(PathBuf::from);
         let files = self.doc_files();
         let stamp = files.stamp();
-        let recovered = files.path().is_none().then(|| files.committed().clone());
+        // Skendor can give a recovered draft a proposed main.scene.json path before
+        // that file exists. Only a matching saved revision and document can clear it.
+        let initial_path = files.path().map(Path::to_owned);
+        let recovered = (initial_path.is_none() || (files.dirty() && files.revision().is_none()))
+            .then(|| files.committed().clone());
         let work = cx.background_spawn(async move {
             let project = open_active_project().map(|p| p.manifest.name);
             let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
@@ -1402,7 +1406,9 @@ pub trait DocApp: Part {
                 if this.doc_files().recent.is_empty() { this.doc_files().recent = recent; }
                 let files = this.doc_files();
                 if files.stamp() != stamp || files.blocked() { cx.notify(); return; }
-                if files.path().is_none() && let Some((path, revision, info)) = restored {
+                if files.path() == initial_path.as_deref() && files.revision().is_none()
+                    && let Some((path, revision, info)) = restored
+                {
                     files.set_path(path);
                     files.revision = Some(revision);
                     files.info = info;

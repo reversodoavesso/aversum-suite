@@ -15,6 +15,7 @@ convert -size 1280x900 plasma:'#1d4e89-#f2a65a' -blur 0x6 -fill white -pointsize
 # The dark mode of the desktop, when there is somebody to tell it.
 gsettings set org.gnome.desktop.interface color-scheme prefer-dark 2>/dev/null
 bad=0 scene= blender= manager=
+declare -A drawn_windows=()
 # desktop <name> <SUITE_BLUR> <on or off: xfwm4 blends the windows itself> [options of picom, that blends them in its place]
 desktop() {
     scene=$1; export SUITE_BLUR=$2; local own=$3; shift 3
@@ -55,14 +56,16 @@ open() {
     if [ -n "$window" ] && [ -n "${keys:-}" ]; then
         xdotool windowfocus --sync "$window"; xdotool type --delay 80 "$keys"; xdotool key Return; sleep 1
     fi
-    import -window root "$out/$scene$name.png"
-    if ! kill -0 "$process" 2>/dev/null; then
+    if ! import -window root "$out/$scene$name.png"; then
+        echo "FAILED $scene$name: screenshot failed"; bad=1
+    elif ! kill -0 "$process" 2>/dev/null; then
         wait "$process"; echo "FAILED $scene$name: it ended with $?"; tail -30 "$out/$scene$name.log"; bad=1
     elif [ -z "$window" ]; then
         echo "FAILED $scene$name: no window"; tail -30 "$out/$scene$name.log"; bad=1
     elif drawn=$(empty "$window" "$out/$scene$name.png"); then
         echo "FAILED $scene$name: an empty window, $drawn"; tail -30 "$out/$scene$name.log"; bad=1
     else
+        drawn_windows["$scene$name"]=1
         echo "ok     $scene$name: $(xdotool getwindowname "$window"), $drawn"
     fi
     kill "$process" 2>/dev/null; wait "$process" 2>/dev/null
@@ -77,6 +80,13 @@ for name in $(sed -n 's/^\([a-z0-9]*\) |.*/\1/p' "$here/crates/apps/programs.txt
 done
 open editor "$out/texto.txt"
 open viewer "$out/foto.png"
+# Keep separate evidence for the eight Creative programs, including missing entries in the loop.
+for name in skendor cromel glifora ondel kadrel plandra tablen ignera; do
+    if [ -z "${drawn_windows[$name]:-}" ] || [ ! -s "$out/$name.png" ]; then
+        echo "FAILED $name: missing Creative window screenshot"
+        bad=1
+    fi
+done
 desktop sharp- '' on
 for name in calculator planner; do open "$name"; done
 desktop plain- '' off

@@ -26,7 +26,8 @@ Windows' own, and Agorel Central brings new versions when you ask for them.
 | **Rumo** | A web browser on Microsoft's WebView2, with a Bitwarden vault and encrypted bookmark sync |
 | **Text editor**, **Notes** | Plain text in tabs; notes that are kept as `.txt` files |
 | **Calendar**, **Clock**, **Calculator** | Events typed in plain words and web calendars; alarms and timers; sums and conversions as text |
-| **Images**, **Drawing**, **PDF reader** | See and adjust pictures, draw over them, read and search PDFs |
+| **Images**, **Drawing**, **Capture** | Edit images, annotate screenshots, record the screen, recognize text and sample colors |
+| **Documentos** | Read PDFs, Markdown, EPUB, Office files, spreadsheets, slides and comics |
 | **Video and music**, **Sound recorder**, **Camera** | Play with subtitles, record the microphone or the PC, take photos and videos |
 | **Downloads** | Searches many sources at once, downloads files and torrents into a folder for each category, and shares yours; a film can be watched while it comes |
 | **Send nearby** | Files to devices on the same network, encrypted, with no server |
@@ -73,10 +74,10 @@ build it: [reelioz/FORK_NOTES.md](reelioz/FORK_NOTES.md).
 ## Not done yet
 
 - Programs signed with a certificate that Windows knows
-- Clipboard history, screen capture, virtual desktops, whole-disk search, and a dock on every monitor
-- Taking the place of Explorer as the Windows shell
+- Virtual desktops, whole-disk search, a dock on every monitor and desktop drag and drop
+- Validation of the optional shell in a session without Explorer
 
-[docs/shell-roadmap.md](docs/shell-roadmap.md) has the whole list.
+The [suite roadmap](docs/roadmap.md) covers the shell, Windows utilities, Creative, agents, Documentos, the development kit and distribution.
 
 ## Read next
 

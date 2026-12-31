@@ -5,6 +5,7 @@
 extern crate lang;
 
 mod record;
+mod stitch;
 
 use std::{
     cell::Cell,
@@ -13,6 +14,8 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
+use apps::marks::{Colour as MarkColour, Doc as MarkDoc, Kind as MarkKind, Mark};
 
 use gpui::{
     Bounds, ClipboardItem, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -37,6 +40,13 @@ use suite::prelude::*;
 
 const FPS_CHOICES: [f64; 3] = [15.0, 24.0, 30.0];
 const MAX_SWATCHES: usize = 8;
+const MARK_COLORS: [MarkColour; 5] = [
+    [235, 64, 52],   // Red
+    [255, 193, 7],   // Amber
+    [46, 204, 113],  // Green
+    [52, 152, 219],  // Blue
+    [245, 245, 247], // White
+];
 
 #[derive(Clone)]
 struct WinChoice {
@@ -52,6 +62,12 @@ acts! {
     Delay(i64),
     Refresh,
     Tool(usize),
+    MarkKind(usize),
+    MarkColor(usize),
+    MarkWidth(i64),
+    MarkUndo,
+    MarkRedo,
+    MarkClear,
     ResetCrop,
     ClearOcr,
     RecMonitor(usize),
@@ -59,6 +75,7 @@ acts! {
     RecSystem(bool),
     RecMic(bool),
     Snap,
+    ScrollAdd,
     Crop { x0: u32, y0: u32, x1: u32, y1: u32 },
     PickColor { x: u32, y: u32 },
     CopyColor { hex: String },
@@ -71,6 +88,37 @@ acts! {
     RecStop,
     RevealLast,
     OpenLast,
+}
+
+fn mark_kind_of(index: usize) -> MarkKind {
+    match index {
+        1 => MarkKind::Marker,
+        2 => MarkKind::Arrow,
+        3 => MarkKind::Box { full: false },
+        4 => MarkKind::Hide,
+        _ => MarkKind::Pencil,
+    }
+}
+
+/// Composites `apps::marks::Mark` overlays onto a BGRA [`Frame`].
+pub fn flatten_marks(frame: &Frame, marks: &[Arc<Mark>]) -> Frame {
+    if marks.is_empty() || !frame.is_consistent() {
+        return frame.clone();
+    }
+    let mut rgba = Vec::with_capacity(frame.bgra.len());
+    for px in frame.bgra.chunks_exact(4) {
+        rgba.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+    let Some(paper) = image::RgbaImage::from_raw(frame.width, frame.height, rgba) else {
+        return frame.clone();
+    };
+    let doc = MarkDoc { paper: Arc::new(paper), marks: marks.to_vec() };
+    let flat = doc.flat(None);
+    let mut bgra = Vec::with_capacity(frame.bgra.len());
+    for px in flat.as_raw().chunks_exact(4) {
+        bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    }
+    Frame { width: frame.width, height: frame.height, bgra }
 }
 
 /// Formats `[b, g, r, a]` as `#RRGGBB`.
@@ -266,6 +314,15 @@ pub struct Capture {
     ocr_text: Option<String>,
     ocr_busy: bool,
     snapping: bool,
+    // Integrated annotation state (`apps::marks`)
+    mark_kind: usize,
+    mark_color: usize,
+    mark_width: i64,
+    marks: Vec<Arc<Mark>>,
+    undone_marks: Vec<Arc<Mark>>,
+    active_mark: Option<Mark>,
+    // Scrolled stitching state
+    stitched_count: usize,
     // Video recording state
     rec_mon_index: usize,
     rec_fps_index: usize,
@@ -295,11 +352,92 @@ impl Capture {
         self.preview = to_render_image(&frame);
         if as_original {
             self.original = Some(frame.clone());
+            self.marks.clear();
+            self.undone_marks.clear();
+            self.active_mark = None;
+            self.stitched_count = 1;
         }
         self.current = Some(frame);
         self.drag_start = None;
         self.drag_now = None;
         self.hover_color = None;
+    }
+
+    fn output_frame(&self) -> Option<Frame> {
+        let cur = self.current.as_ref()?;
+        Some(flatten_marks(cur, &self.marks))
+    }
+
+    fn refresh_annotated_preview(&mut self) {
+        if let Some(cur) = &self.current {
+            let mut list = self.marks.clone();
+            if let Some(active) = &self.active_mark {
+                list.push(Arc::new(active.clone()));
+            }
+            let flat = flatten_marks(cur, &list);
+            self.preview = to_render_image(&flat);
+        }
+    }
+
+    fn undo_mark(&mut self) {
+        if let Some(m) = self.marks.pop() {
+            self.undone_marks.push(m);
+            self.refresh_annotated_preview();
+        }
+    }
+
+    fn redo_mark(&mut self) {
+        if let Some(m) = self.undone_marks.pop() {
+            self.marks.push(m);
+            self.refresh_annotated_preview();
+        }
+    }
+
+    fn scroll_add(&mut self, cx: &mut Context<Self>) -> Outcome {
+        if self.snapping {
+            return done();
+        }
+        let Some(base) = self.current.clone() else {
+            return self.snap(cx);
+        };
+        self.snapping = true;
+        let source = self.source;
+        let target_mon = self.mons.get(self.mon_index).copied().map(|m| m.rect);
+        let target_win = self.wins.get(self.win_index).map(|w| w.rect);
+        job(
+            cx,
+            move || -> Result<stitch::StitchResult, String> {
+                let captured = capture_all()?;
+                let region = match source {
+                    1 => target_mon.or_else(|| captured.monitors.first().map(|m| m.rect)),
+                    2 => target_win.or_else(|| captured.windows.first().map(|w| w.rect)),
+                    _ => virtual_bounds(&captured.monitors),
+                }
+                .ok_or_else(|| t!("Nenhum monitor encontrado.").to_string())?;
+                let next = captured.shot.crop(region).ok_or_else(|| t!("Não foi possível capturar a área escolhida.").to_string())?;
+                Ok(stitch::stitch_frames(&base, &next))
+            },
+            |this, res, cx| {
+                this.snapping = false;
+                match res {
+                    Ok(stitch::StitchResult::Stitched(merged)) | Ok(stitch::StitchResult::NoOverlapAppended(merged)) => {
+                        this.stitched_count += 1;
+                        this.ocr_text = None;
+                        this.set_frame(merged, false);
+                        this.refresh_annotated_preview();
+                        cx.emit(Note::Done(tn!(this.stitched_count, "1 quadro unido", "{} quadros unidos", this.stitched_count).into()));
+                    }
+                    Ok(stitch::StitchResult::IdenticalEnd) => {
+                        cx.emit(Note::Done(t!("Fim da rolagem detectado.").into()));
+                    }
+                    Ok(stitch::StitchResult::WidthMismatch) => {
+                        cx.emit(Note::Refused(Refusal::Failed(t!("A largura da captura mudou; não foi possível unir.").into())));
+                    }
+                    Err(e) => cx.emit(Note::Refused(Refusal::Failed(e))),
+                }
+            },
+        );
+        done()
     }
 
     fn is_cropped(&self) -> bool {
@@ -420,8 +558,8 @@ impl Part for Capture {
     type Act = Act;
     const INFO: Info = Info::app("capture", m!("Captura"), IconName::Scissors, Group::Windows, 920., 640.)
         .step("2.7 2.8", "rf-win: snip, ocr, film, capture")
-        .moves(&["tab", "source", "monitor", "window", "delay", "refresh", "tool", "reset-crop", "clear-ocr", "rec-monitor", "rec-fps", "rec-system", "rec-mic"])
-        .own(&["snap", "crop", "pick-color", "copy-color", "copy-image", "save-image", "open-in-draw", "run-ocr", "copy-ocr", "rec-start", "rec-stop", "reveal-last", "open-last"])
+        .moves(&["tab", "source", "monitor", "window", "delay", "refresh", "tool", "mark-kind", "mark-color", "mark-width", "mark-undo", "mark-redo", "mark-clear", "reset-crop", "clear-ocr", "rec-monitor", "rec-fps", "rec-system", "rec-mic"])
+        .own(&["snap", "scroll-add", "crop", "pick-color", "copy-color", "copy-image", "save-image", "open-in-draw", "run-ocr", "copy-ocr", "rec-start", "rec-stop", "reveal-last", "open-last"])
         .built();
 
     fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -445,6 +583,13 @@ impl Part for Capture {
             ocr_text: None,
             ocr_busy: false,
             snapping: false,
+            mark_kind: 0,
+            mark_color: 0,
+            mark_width: 4,
+            marks: Vec::new(),
+            undone_marks: Vec::new(),
+            active_mark: None,
+            stitched_count: 0,
             rec_mon_index: 0,
             rec_fps_index: 1,
             rec_system: true,
@@ -471,13 +616,29 @@ impl Part for Capture {
             Act::Delay(d) => self.delay = d.clamp(0, 10),
             Act::Refresh => self.refresh_sources(cx),
             Act::Tool(i) => {
-                self.tool = i.min(1);
+                self.tool = i.min(2);
                 self.drag_start = None;
                 self.drag_now = None;
                 self.hover_color = None;
+                self.active_mark = None;
+            }
+            Act::MarkKind(i) => self.mark_kind = i.min(4),
+            Act::MarkColor(i) => self.mark_color = i.min(MARK_COLORS.len() - 1),
+            Act::MarkWidth(w) => self.mark_width = w.clamp(1, 32),
+            Act::MarkUndo => self.undo_mark(),
+            Act::MarkRedo => self.redo_mark(),
+            Act::MarkClear => {
+                self.marks.clear();
+                self.undone_marks.clear();
+                self.active_mark = None;
+                self.refresh_annotated_preview();
             }
             Act::ResetCrop => {
                 if let Some(orig) = self.original.clone() {
+                    self.marks.clear();
+                    self.undone_marks.clear();
+                    self.active_mark = None;
+                    self.stitched_count = 1;
                     self.set_frame(orig, false);
                 }
             }
@@ -487,6 +648,7 @@ impl Part for Capture {
             Act::RecSystem(on) => self.rec_system = on,
             Act::RecMic(on) => self.rec_mic = on,
             Act::Snap => return self.snap(cx),
+            Act::ScrollAdd => return self.scroll_add(cx),
             Act::Crop { x0, y0, x1, y1 } => {
                 if let Some(cur) = &self.current && let Some(cropped) = crop_frame(cur, x0, y0, x1, y1) {
                     self.ocr_text = None;
@@ -509,7 +671,7 @@ impl Part for Capture {
                 cx.emit(Note::Done(tf!("Cor copiada: {hex}").into()));
             }
             Act::CopyImage => {
-                if let Some(frame) = self.current.clone() {
+                if let Some(frame) = self.output_frame() {
                     job(cx, move || write_frame_to_clipboard(&frame), |_, res, cx| match res {
                         Ok(()) => cx.emit(Note::Done(t!("Imagem copiada").into())),
                         Err(e) => cx.emit(Note::Refused(Refusal::Failed(e))),
@@ -517,7 +679,7 @@ impl Part for Capture {
                 }
             }
             Act::SaveImage => {
-                if let Some(frame) = self.current.clone() {
+                if let Some(frame) = self.output_frame() {
                     job(cx, move || save_frame_png(&frame), |this, res, cx| match res {
                         Ok(path) => {
                             this.last_file = Some(path);
@@ -528,7 +690,7 @@ impl Part for Capture {
                 }
             }
             Act::OpenInDraw => {
-                if let Some(frame) = self.current.clone() {
+                if let Some(frame) = self.output_frame() {
                     job(
                         cx,
                         move || -> anyhow::Result<PathBuf> {
@@ -549,7 +711,7 @@ impl Part for Capture {
                 if self.ocr_busy {
                     return done();
                 }
-                if let Some(frame) = self.current.clone() {
+                if let Some(frame) = self.output_frame() {
                     self.ocr_busy = true;
                     job(cx, move || run_frame_ocr(&frame), |this, res, cx| {
                         this.ocr_busy = false;
@@ -643,6 +805,12 @@ impl Capture {
             .child(kit::Stepper::new("delay", t!("Espera"), self.delay, 0..=10).unit("s").on_change(pick(cx, Act::Delay)))
             .child(div().flex_1())
             .child(
+                Button::new("scroll-add", t!("Adicionar quadro"))
+                    .icon(IconName::ArrowDown)
+                    .disabled(self.snapping || self.current.is_none())
+                    .on_click(press(cx, Act::ScrollAdd)),
+            )
+            .child(
                 Button::new("snap", if self.snapping { t!("Capturando...") } else { t!("Capturar") })
                     .kind(ButtonKind::Primary)
                     .icon(IconName::Camera)
@@ -661,8 +829,8 @@ impl Capture {
 
         let actions = row()
             .flex_wrap()
-            .child(Segmented::new("tool", [t!("Recortar"), t!("Conta-gotas")], self.tool).on_select(pick(cx, Act::Tool)))
-            .when(self.is_cropped(), |r| r.child(Button::new("reset-crop", t!("Restaurar")).icon(IconName::RotateCcw).on_click(press(cx, Act::ResetCrop))))
+            .child(Segmented::new("tool", [t!("Recortar"), t!("Anotar"), t!("Conta-gotas")], self.tool).on_select(pick(cx, Act::Tool)))
+            .when(self.is_cropped() || !self.marks.is_empty(), |r| r.child(Button::new("reset-crop", t!("Restaurar")).icon(IconName::RotateCcw).on_click(press(cx, Act::ResetCrop))))
             .child(div().flex_1())
             .child(Button::new("copy-image", t!("Copiar")).icon(IconName::Copy).on_click(press(cx, Act::CopyImage)))
             .child(Button::new("save-image", t!("Salvar")).icon(IconName::Save).on_click(press(cx, Act::SaveImage)))
@@ -676,6 +844,28 @@ impl Capture {
             .when(self.last_file.is_some(), |r| {
                 r.child(IconButton::new("reveal-last", IconName::FolderOpen, t!("Abrir pasta")).on_click(press(cx, Act::RevealLast)))
             });
+
+        let mark_bar = (self.tool == 1).then(|| {
+            let swatches = MARK_COLORS.iter().enumerate().map(|(i, &_c)| {
+                let selected = self.mark_color == i;
+                Button::new(("mark-col", i), "")
+                    .compact()
+                    .kind(if selected { ButtonKind::Primary } else { ButtonKind::Secondary })
+                    .icon(IconName::Circle)
+                    .on_click(press(cx, Act::MarkColor(i)))
+            });
+            h_flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .gap(space::SM)
+                .child(Segmented::new("mark-kind", [t!("Lápis"), t!("Marca-texto"), t!("Seta"), t!("Retângulo"), t!("Censurar")], self.mark_kind).on_select(pick(cx, Act::MarkKind)))
+                .child(kit::Stepper::new("mark-width", t!("Espessura"), self.mark_width, 1..=32).unit("px").on_change(pick(cx, Act::MarkWidth)))
+                .children(swatches)
+                .child(div().flex_1())
+                .child(IconButton::new("mark-undo", IconName::Undo2, t!("Desfazer")).disabled(self.marks.is_empty()).on_click(press(cx, Act::MarkUndo)))
+                .child(IconButton::new("mark-redo", IconName::Redo2, t!("Refazer")).disabled(self.undone_marks.is_empty()).on_click(press(cx, Act::MarkRedo)))
+                .child(Button::new("mark-clear", t!("Limpar")).compact().disabled(self.marks.is_empty()).on_click(press(cx, Act::MarkClear)))
+        });
 
         let preview_bounds = self.preview_bounds.clone();
         let (fw, fh) = (frame.width, frame.height);
@@ -717,6 +907,10 @@ impl Capture {
                     if this.tool == 0 {
                         this.drag_start = Some((px_x, px_y));
                         this.drag_now = Some((px_x, px_y));
+                    } else if this.tool == 1 {
+                        let color = MARK_COLORS[this.mark_color.min(MARK_COLORS.len() - 1)];
+                        this.active_mark = Some(Mark::new(mark_kind_of(this.mark_kind), (px_x as f32, px_y as f32), color, this.mark_width as f32));
+                        this.refresh_annotated_preview();
                     } else {
                         let _ = this.act(Act::PickColor { x: px_x, y: px_y }, window, cx);
                     }
@@ -732,6 +926,12 @@ impl Capture {
                         this.drag_now = Some((px_x, px_y));
                         cx.notify();
                     }
+                } else if this.tool == 1 {
+                    if let Some(m) = this.active_mark.as_mut() {
+                        m.go((px_x as f32, px_y as f32), e.modifiers.shift);
+                        this.refresh_annotated_preview();
+                        cx.notify();
+                    }
                 } else {
                     this.hover_color = Some(frame_for_move.pixel(px_x, px_y));
                     cx.notify();
@@ -743,8 +943,16 @@ impl Capture {
                     if this.tool == 0 && let (Some(a), Some(b)) = (this.drag_start.take(), this.drag_now.take()) {
                         if let Some(cur) = &this.current && let Some(cropped) = crop_frame(cur, a.0, a.1, b.0, b.1) {
                             this.ocr_text = None;
+                            this.marks.clear();
+                            this.undone_marks.clear();
+                            this.active_mark = None;
                             this.set_frame(cropped, false);
                         }
+                        cx.notify();
+                    } else if this.tool == 1 && let Some(finished) = this.active_mark.take() {
+                        this.marks.push(Arc::new(finished));
+                        this.undone_marks.clear();
+                        this.refresh_annotated_preview();
                         cx.notify();
                     }
                 }),
@@ -796,6 +1004,7 @@ impl Capture {
             .min_h_0()
             .child(controls)
             .child(actions)
+            .children(mark_bar)
             .child(stage)
             .children(color_bar)
             .children(ocr_card)
@@ -916,5 +1125,21 @@ mod tests {
         assert_eq!(screen_to_image(Point::new(px(100.), px(25.)), bounds, 200, 100), None);
         assert_eq!(screen_to_image(Point::new(px(100.), px(100.)), bounds, 200, 100), Some((100, 50)));
         assert_eq!(screen_to_image(Point::new(px(0.), px(50.)), bounds, 200, 100), Some((0, 0)));
+    }
+
+    #[test]
+    fn flatten_marks_composites_annotations_preserving_bgra_order() {
+        let base = Frame {
+            width: 32,
+            height: 32,
+            bgra: vec![255; 32 * 32 * 4],
+        };
+        let mut line = Mark::new(MarkKind::Line, (4., 16.), [255, 0, 0], 4.);
+        line.go((28., 16.), false);
+        let out = flatten_marks(&base, &[Arc::new(line)]);
+        assert_eq!((out.width, out.height), (32, 32));
+        // Red RGB [255, 0, 0] in BGRA order is [0, 0, 255, 255].
+        assert_eq!(out.pixel(16, 16), [0, 0, 255, 255]);
+        assert_eq!(out.pixel(16, 2), [255, 255, 255, 255]);
     }
 }

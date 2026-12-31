@@ -207,6 +207,7 @@ struct Switcher {
     /// Registered with Windows, which draws them over ours until this goes.
     pictures: Option<ThumbSet<Dwm>>,
     live: Vec<bool>,
+    held: bool,
     focus: FocusHandle,
     _watch: Task<()>,
 }
@@ -215,7 +216,7 @@ impl Switcher {
     fn new(hwnd: isize, session: Session, work: Rect, scale: f32, previous: isize, held: bool, cx: &mut Context<Self>) -> Self {
         let layout = plan(session.items().len(), work, scale);
         let mut this = Self {
-            hwnd, session, layout, work, scale, previous, pictures: None, live: Vec::new(), focus: cx.focus_handle(), _watch: Task::ready(()),
+            hwnd, session, layout, work, scale, previous, pictures: None, live: Vec::new(), held, focus: cx.focus_handle(), _watch: Task::ready(()),
         };
         this.load_icons(cx);
         this._watch = this.watch(held, cx);
@@ -343,9 +344,44 @@ impl Render for Switcher {
                 }
             },
         ));
-        if self.session.is_empty() {
+        if self.session.is_empty() && crate::desktops::count(cx) <= 1 {
             return ground.flex().items_center().justify_center().child(typography::BODY.apply(div()).text_color(p.text_muted).child(t!("Nenhuma janela aberta")));
         }
+        let desktop_bar = (!self.held).then(|| {
+            let count = crate::desktops::count(cx);
+            let cur = crate::desktops::current(cx);
+            let mut row = div().absolute().top(px(16.)).left(px(0.)).right(px(0.)).flex().items_center().justify_center().gap(px(8.));
+            for d in 0..count {
+                let active = d == cur;
+                row = row.child(
+                    kit::Button::new(("vd-go", d), tf!("Área {}", d + 1))
+                        .compact()
+                        .kind(if active { kit::ButtonKind::Primary } else { kit::ButtonKind::Secondary })
+                        .on_click(move |_, _, cx| {
+                            crate::desktops::go(d, cx);
+                            close(None, cx);
+                        }),
+                );
+            }
+            if count > 1 {
+                row = row.child(
+                    kit::IconButton::new("vd-remove", IconName::X, t!("Fechar área")).on_click(move |_, _, cx| {
+                        crate::desktops::remove(cur, cx);
+                        close(None, cx);
+                    }),
+                );
+            }
+            row = row.child(
+                kit::Button::new("vd-add", t!("Nova área"))
+                    .compact()
+                    .icon(IconName::Plus)
+                    .on_click(|_, _, cx| {
+                        crate::desktops::add(cx);
+                        close(None, cx);
+                    }),
+            );
+            row
+        });
         let side = self.icon_side();
         let cards: Vec<_> = self.session.items().iter().enumerate().map(|(i, item)| {
             let at = self.layout.card(i);
@@ -374,7 +410,7 @@ impl Render for Switcher {
             });
             div().absolute().left(lg(at.left)).top(lg(at.top)).w(lg(at.width())).h(lg(at.height())).child(card)
         }).collect();
-        ground.children(cards)
+        ground.children(cards).children(desktop_bar)
     }
 }
 

@@ -106,9 +106,10 @@ impl<P: Part> Host<P> {
     }
 
     /// What the part reads before it can tell or do this.
-    fn first(&self, order: &door::Order, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let act = P::read(packed(&order.name, order.with.clone())).ok()?;
-        self.part.update(cx, |part, cx| part.prepare(&act, cx))
+    fn first(&self, order: &door::Order, cx: &mut Context<Self>) -> Result<(P::Act, Option<Task<()>>), Refusal> {
+        let act = P::read(packed(&order.name, order.with.clone()))?;
+        let task = self.part.update(cx, |part, cx| part.prepare(&act, cx));
+        Ok((act, task))
     }
 
     /// The keyboard goes back to what had it, when a question leaves without an answer. The dialog does it when there is one.
@@ -122,16 +123,26 @@ impl<P: Part> Host<P> {
     fn ordered(&mut self, order: door::Order, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = P::INFO.command(&order.name) else { return order.settle(|name, _| Err(Refusal::Unknown(name.into()))) };
         match self.first(&order, cx) {
-            None => self.weigh(order, command, window, cx),
-            Some(first) => cx.spawn_in(window, async move |this, cx| {
+            Err(why) => order.refuse(why.into()),
+            Ok((act, None)) => self.weigh(order, command, act, window, cx),
+            Ok((act, Some(first))) => cx.spawn_in(window, async move |this, cx| {
                 first.await;
-                let _ = this.update_in(cx, |this, window, cx| this.weigh(order, command, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| this.weigh(order, command, act, window, cx));
             }).detach(),
         }
     }
 
-    fn weigh(&mut self, order: door::Order, command: &'static Command, window: &mut Window, cx: &mut Context<Self>) {
+    fn weigh(&mut self, order: door::Order, command: &'static Command, act: P::Act, window: &mut Window, cx: &mut Context<Self>) {
         if command.allows(Caller::Program) {
+            if !P::INFO.closed && matches!(command.risk, Risk::Read)
+                && !order.is_late()
+                && let Some(job) = self.part.read(cx).background_read(act)
+            {
+                if let Some((_, _, reply)) = order.begin() {
+                    cx.background_spawn(async move { reply.give(job()) }).detach();
+                }
+                return;
+            }
             return order.settle(|name, with| self.part.update(cx, |part, cx| part.order(name, with, window, cx)));
         }
         if !kit::hand::TOLD {
@@ -185,8 +196,9 @@ impl<P: Part> Host<P> {
         }
         let Some(wanted) = self.consent.wanted.take() else { return };
         match self.first(&wanted.order, cx) {
-            None => self.allowed(wanted, answer, window, cx),
-            Some(first) => cx.spawn_in(window, async move |this, cx| {
+            Err(why) => wanted.order.refuse(why.into()),
+            Ok((_, None)) => self.allowed(wanted, answer, window, cx),
+            Ok((_, Some(first))) => cx.spawn_in(window, async move |this, cx| {
                 first.await;
                 let _ = this.update_in(cx, |this, window, cx| this.allowed(wanted, answer, window, cx));
             }).detach(),
@@ -338,6 +350,24 @@ pub(crate) fn known(id: &str) -> String {
 pub fn run<P: Part>() {
     crate::common::translate_borrowed();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--commands-json") {
+        println!("{}", serde_json::to_string_pretty(&P::INFO.schema()).unwrap_or_else(|_| "{}".into()));
+        return;
+    }
+    let cli_do = match crate::act::parse_cli_do(&args) {
+        Ok(Some(call)) => match P::INFO.check_cli_call(&call) {
+            Ok(_) => Some(call),
+            Err(why) => {
+                eprintln!("{}", why.text());
+                std::process::exit(2);
+            }
+        },
+        Ok(None) => None,
+        Err(why) => {
+            eprintln!("{}", why.text());
+            std::process::exit(2);
+        }
+    };
     let name = known(P::INFO.id);
     let shared = P::share(&args);
     let _guard = match shared.as_ref().map(|told| acquire_app(&name, told)) {
@@ -352,6 +382,18 @@ pub fn run<P: Part>() {
             let host = cx.new(|cx| Host::<P>::new(window, cx));
             let part = host.read(cx).part.clone();
             part.update(cx, |part, cx| part.begin(args, window, cx));
+            if let Some(call) = cli_do {
+                let res = part.update(cx, |part, cx| part.order(&call.name, call.with, window, cx));
+                match res {
+                    Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_else(|_| "null".into())),
+                    Err(e) => {
+                        eprintln!("{}", e.text());
+                        std::process::exit(1);
+                    }
+                }
+                cx.quit();
+                return host;
+            }
             host.update(cx, |host, cx| host.name(window, cx));
             if P::INFO.built && !P::INFO.closed {
                 let (tell, mut heard) = mpsc::unbounded::<door::Order>();

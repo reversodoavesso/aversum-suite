@@ -1,5 +1,7 @@
 # Windows utilities & classic Control Panel roadmap
 
+See the [suite roadmap](roadmap.md) for validation work and proposals. Status describes source coverage through v0.2.6.
+
 This plan consolidates the remaining worthwhile Windows 11 inbox apps, classic Control Panel items (`*.cpl` / canonical names), and Windows Tools (`Administrative Tools` / `*.msc`) into Aversum. It complements [shell-roadmap.md](shell-roadmap.md) without modifying its numbered rows.
 
 ## Design principle: consolidate, do not duplicate
@@ -8,7 +10,7 @@ Do **not** create a separate "Control Panel" app or dozens of tiny standalone ex
 
 Instead, every worthwhile Windows utility lands in one of three places:
 
-1. **One new standalone app (`capture`)** — the only major daily Windows 11 tool still missing a dedicated app.
+1. **One new standalone app (`capture`)** — screenshots, recording, OCR and color sampling.
 2. **Three expanded system hubs** — `settings` (everyday Control Panel parity), `admin` (technical Control Panel & Windows Tools / `compmgmt.msc`), and `tasks` (live runtime monitoring / `resmon.exe` + `services.msc`).
 3. **Small absorptions into existing apps** — `dock`, `fonts`, `planner`, and `suitefiles`.
 
@@ -20,8 +22,9 @@ Unifies screenshot capture, screen recording, OCR, and color picking into a sing
 
 | Feature | Status | Replaces in Windows | Existing base in repo |
 |---|---|---|---|
-| Region, window, full-screen, and scrolled capture with markup/annotation | Done | Snipping Tool (`Microsoft.ScreenSketch`, `Win+Shift+S`) | `crates/parts/src/windows/shot.rs`, `draw/marks.rs`, `crates/rf-app/src/snip` |
-| Screen recording with system and microphone audio (MP4) | Done | Snipping Tool recording, Xbox Game Bar | `crates/parts/src/windows/record.rs`, `rf-win/src/capture.rs`, `camera/film.rs` |
+| Region, window and full-screen capture | Done | Snipping Tool (`Microsoft.ScreenSketch`, `Win+Shift+S`) | `capture/main.rs` opens Drawing for markup |
+| Scrolled capture and annotation inside Capture | Done | Extended snipping workflow | `capture/stitch.rs` (sticky header/footer detection + overlap matching) and integrated `apps::marks` annotation (`Pencil`/`Marker`/`Arrow`/`Box`/`Hide`, undo/redo/clear, `flatten_marks`) in `capture/main.rs`; unit-tested (`capture` 11 passed). Live multi-DPI/sticky-header validation stays separate |
+| Screen recording with system and microphone audio (MP4) | Done | Snipping Tool recording, Xbox Game Bar | `crates/apps/src/bin/capture/record.rs` |
 | Copy text from screen (OCR) | Done | PowerToys Text Extractor / Snipping Tool OCR | `rf-win/src/ocr.rs` (`Windows.Media.Ocr`) |
 | Screen color picker (HEX / RGB copy) | Done | PowerToys Color Picker | Overlay on top of the capture surface |
 
@@ -109,7 +112,7 @@ Live runtime monitoring and service management.
 
 | Phase | Status | Scope | Primary value |
 |---|---|---|---|
-| **A — Daily gap** | Done | Unified `capture` app (screenshot, record, OCR, color picker) + `dock` panels (`Win+V`, `Win+.`, `Win+P`, `Win+X`, Weather) | Replaces the last everyday Windows 11 tools and unlocks removing `ScreenSketch` |
+| **A — Daily gap** | Done | Unified `capture` app (screenshot, scrolled stitch, integrated annotation, record, OCR, color picker) + `dock` panels (`Win+V`, `Win+.`, `Win+P`, `Win+X`, Weather) | Implemented; live multi-DPI/sticky-header checks remain tracked separately |
 | **B — Settings parity** | Done | `settings`: `ncpa.cpl`, `powercfg.cpl`, `cleanmgr.exe`, Color Management (ICC), `mmsys.cpl`, `AutoPlay`, `timedate`/`intl` | Covers everyday classic Control Panel flows without opening `control.exe` |
 | **C — Runtime & Tools** | Done | `tasks`: `resmon.exe` + full `services.msc` + process details; `admin`: `system` (`PATH`/`msinfo32`/`msconfig`), `firewall` (`WF.msc`/`hosts`), `disks` (`TRIM`) | Replaces the core technical Windows Tools |
 | **D — Power-user polish** | Done | `admin`: `credentials`, `certificates`, `users`, `Reliability`; `fonts`: `charmap`; `planner`: `To Do`; `settings`: `joy.cpl`, Optional Features | Closes remaining edge-case classic applets |

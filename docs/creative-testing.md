@@ -1,5 +1,30 @@
 # Windows validation & benchmarks
 
+## Visual MCP verification, 2026-12-30
+
+Windows x86-64, local checkout over `b7c28fe`, Cargo 1.101.0. The fast build of the agent and eight editors passed. Run from the repository root with a Windows desktop available.
+
+```powershell
+cargo build --profile fast -p apps --bin agent --bin glifora --bin ignera --bin cromel --bin kadrel --bin plandra --bin skendor --bin tablen --bin ondel -j 4
+scripts/test-creative-mcp.ps1
+```
+
+All eight editors passed in one run. The script starts a new agent and editor with an isolated `SUITE_DATA_DIR`, addresses the editor by PID and changes only the test copy of `agents.json`. It checks all 37 private command listings with contents denied, actual document and preview refusals, advertised approval for file commands, allowed PNG capture with pixel variation, unavailable window rejection and disabled app rejection. It never approves a file request. Native approval and cancellation of an agent request still need a human test.
+
+The fast-profile run of `apps` and `suite` libraries, `agent` and the eight editor test targets passed 193 tests before the Skendor startup fix. The separate `rf-win` missing-window test passed.
+
+### Native file dialogs
+
+`scripts/test-creative-files.ps1` now starts the picker in a temporary project. The first automation attempt had accepted the Windows default file name instead of the requested path. The generated rectangle was verified and moved into the test folder. The picker helper now replaces the file-name selection and checks the resulting path before clicking.
+
+Glifora, Plandra, Tablen, Cromel, Ondel and Kadrel passed Save As, copy, hash equality, close, open and restart. Skendor initially treated its recovered scene as unsaved when the project's main scene was absent. After allowing a verified session link to replace a provisional path, the isolated rerun with `-Only skendor` passed the same checks.
+
+The seven document editors returned decodable PNGs and preserved state on read. The test exercised the six batch commands, one Ondel track edit and undo. Glifora rejected a disjoint preview crop before committing, then restored the original path ID after undoing each of `remove-path`, `remove-layer` and `clear`. These reversible operations retain the approved `change` level. Ignera rejected a missing selection and rendered a staged vector by ID.
+
+## Original Creative milestone
+
+The results below predate the [visual MCP work](creative-status.md#visual-mcp-work-in-progress). See [current follow-ups](creative-infrastructure-progress.md#remaining-follow-ups) for outstanding checks.
+
 All tests ran on Windows with nightly Rust (`1.102.0-nightly`), `--profile fast` and `--release`, local `GPUI_SHADERS_DIR=target/gpui-shaders`, and isolated temporary `SUITE_DATA_DIR` folders.
 
 ## Automated & functional test results

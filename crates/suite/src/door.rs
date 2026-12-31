@@ -343,6 +343,23 @@ mod tests {
     }
 
     #[test]
+    fn private_batch_and_file_export_keep_both_access_checks() {
+        const EDITOR: Info = Info::app("editor", "Editor", IconName::File, Group::Apps, 1., 1.).commands(&[
+            Command::change("batch", "Edits with preview").private(),
+            Command::reaches("save-file", "Exports", "?").private(),
+        ]);
+        let with_contents = Allowed { on: true, contents: true };
+        assert_eq!(pass(&EDITOR, "batch", ON).unwrap_err().0, "contents-off");
+        assert!(pass(&EDITOR, "batch", with_contents).is_ok());
+        if kit::hand::TOLD {
+            assert_eq!(pass(&EDITOR, "save-file", ON).unwrap_err().0, "contents-off");
+            assert!(!pass(&EDITOR, "save-file", with_contents).unwrap().allows(Caller::Program));
+        } else {
+            assert_eq!(pass(&EDITOR, "save-file", with_contents).unwrap_err().0, "needs-user");
+        }
+    }
+
+    #[test]
     fn nothing_passes_that_the_user_did_not_allow() {
         for c in INFO.commands {
             assert_eq!(kind(c.name, Allowed::default()), Some("off"));

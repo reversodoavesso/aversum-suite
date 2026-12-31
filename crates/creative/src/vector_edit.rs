@@ -102,7 +102,10 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::bridge::{FillRule, TextAnchor, VectorDoc, VectorPath, VectorText};
+pub use crate::bridge::{
+    FillRule, GradientKind, GradientStop, GradientUnits, TextAnchor, VectorDoc, VectorGradient,
+    VectorImage, VectorPath, VectorText, local_gradient_ref,
+};
 use crate::geom2d::{Rect2, Vec2};
 
 // ---------------------------------------------------------------------------
@@ -2475,6 +2478,14 @@ pub fn is_painted(paint: &str) -> bool {
     parse_color(paint).is_none_or(|c| !c.is_transparent())
 }
 
+/// True when `paint` paints something in `doc` (either a solid/alpha colour or a `url(#id)` defined in `doc.gradients`).
+pub fn is_painted_in(doc: &VectorDoc, paint: &str) -> bool {
+    if let Some(id) = local_gradient_ref(paint) {
+        return doc.gradients.iter().any(|g| g.id == id && !g.stops.is_empty());
+    }
+    is_painted(paint)
+}
+
 // ---------------------------------------------------------------------------
 // Document operations
 // ---------------------------------------------------------------------------
@@ -2493,6 +2504,8 @@ pub const TEXT_DESCENT_EM: f32 = 0.2;
 /// removed or reordered: the functions that do so return the new item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum VectorItem {
+    /// Index into `VectorDoc::images` (painted behind paths).
+    Image(usize),
     /// Index into `VectorDoc::paths`.
     Path(usize),
     /// Index into `VectorDoc::texts`.
@@ -2502,6 +2515,8 @@ pub enum VectorItem {
 /// An element taken out of a document by [`delete`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum VectorElement {
+    /// An embedded raster or reference image.
+    Image(VectorImage),
     /// A path element.
     Path(VectorPath),
     /// A text element.
@@ -2567,6 +2582,7 @@ fn unique_items(doc: &VectorDoc, items: &[VectorItem]) -> Vec<VectorItem> {
 
 fn item_exists(doc: &VectorDoc, item: VectorItem) -> bool {
     match item {
+        VectorItem::Image(i) => i < doc.images.len(),
         VectorItem::Path(i) => i < doc.paths.len(),
         VectorItem::Text(i) => i < doc.texts.len(),
     }
@@ -2575,6 +2591,7 @@ fn item_exists(doc: &VectorDoc, item: VectorItem) -> bool {
 /// `(visible, locked)` of an item.
 fn item_flags(doc: &VectorDoc, item: VectorItem) -> Option<(bool, bool)> {
     match item {
+        VectorItem::Image(i) => doc.images.get(i).map(|im| (im.visible, im.locked)),
         VectorItem::Path(i) => doc.paths.get(i).map(|p| (p.visible, p.locked)),
         VectorItem::Text(i) => doc.texts.get(i).map(|t| (t.visible, t.locked)),
     }
@@ -2582,12 +2599,17 @@ fn item_flags(doc: &VectorDoc, item: VectorItem) -> Option<(bool, bool)> {
 
 /// Every element of the document in paint order, bottom-most first ("select all").
 pub fn all_items(doc: &VectorDoc) -> Vec<VectorItem> {
-    (0..doc.paths.len()).map(VectorItem::Path).chain((0..doc.texts.len()).map(VectorItem::Text)).collect()
+    (0..doc.images.len())
+        .map(VectorItem::Image)
+        .chain((0..doc.paths.len()).map(VectorItem::Path))
+        .chain((0..doc.texts.len()).map(VectorItem::Text))
+        .collect()
 }
 
 /// The `id` of an item.
 pub fn item_id(doc: &VectorDoc, item: VectorItem) -> Option<&str> {
     match item {
+        VectorItem::Image(i) => doc.images.get(i).map(|im| im.id.as_str()),
         VectorItem::Path(i) => doc.paths.get(i).map(|p| p.id.as_str()),
         VectorItem::Text(i) => doc.texts.get(i).map(|t| t.id.as_str()),
     }
@@ -2595,18 +2617,26 @@ pub fn item_id(doc: &VectorDoc, item: VectorItem) -> Option<&str> {
 
 /// The first item with the given `id` (a way to keep a selection across reordering).
 pub fn find_item(doc: &VectorDoc, id: &str) -> Option<VectorItem> {
-    doc.paths
+    doc.images
         .iter()
-        .position(|p| p.id == id)
-        .map(VectorItem::Path)
+        .position(|im| im.id == id)
+        .map(VectorItem::Image)
+        .or_else(|| doc.paths.iter().position(|p| p.id == id).map(VectorItem::Path))
         .or_else(|| doc.texts.iter().position(|t| t.id == id).map(VectorItem::Text))
 }
 
-/// An id `prefix-N` no path or text of the document uses, with the smallest `N >= 1`.
+/// An id `prefix-N` no image, path, text or gradient of the document uses, with the smallest `N >= 1`.
 pub fn unique_id(doc: &VectorDoc, prefix: &str) -> String {
     let prefix = prefix.trim();
     let prefix = if prefix.is_empty() { "item" } else { prefix };
-    let used: std::collections::HashSet<&str> = doc.paths.iter().map(|p| p.id.as_str()).chain(doc.texts.iter().map(|t| t.id.as_str())).collect();
+    let used: std::collections::HashSet<&str> = doc
+        .images
+        .iter()
+        .map(|im| im.id.as_str())
+        .chain(doc.paths.iter().map(|p| p.id.as_str()))
+        .chain(doc.texts.iter().map(|t| t.id.as_str()))
+        .chain(doc.gradients.iter().map(|g| g.id.as_str()))
+        .collect();
     let mut n = 1usize;
     loop {
         let id = format!("{prefix}-{n}");
@@ -2647,11 +2677,36 @@ pub fn add_text(doc: &mut VectorDoc, text: &str, position: Vec2, font_size: f32)
     VectorItem::Text(doc.texts.len() - 1)
 }
 
-/// The parsed outline of a path item (what could be read of it, as a renderer would); `None` for a text.
+/// Add an embedded raster image or tracing reference layer, returning its [`VectorItem`].
+pub fn add_image(doc: &mut VectorDoc, mut image: VectorImage) -> VectorItem {
+    if image.id.trim().is_empty() || find_item(doc, &image.id).is_some() {
+        image.id = unique_id(doc, if image.reference { "ref" } else { "image" });
+    }
+    doc.images.push(image);
+    VectorItem::Image(doc.images.len() - 1)
+}
+
+/// Insert or replace a gradient with the same `id` in `doc.gradients`.
+pub fn upsert_gradient(doc: &mut VectorDoc, grad: VectorGradient) {
+    if let Some(existing) = doc.gradients.iter_mut().find(|g| g.id == grad.id) {
+        *existing = grad;
+    } else {
+        doc.gradients.push(grad);
+    }
+}
+
+/// Remove a gradient by `id`, returning `true` if one was removed.
+pub fn remove_gradient(doc: &mut VectorDoc, id: &str) -> bool {
+    let before = doc.gradients.len();
+    doc.gradients.retain(|g| g.id != id);
+    doc.gradients.len() != before
+}
+
+/// The parsed outline of a path item (what could be read of it, as a renderer would); `None` for a text or image.
 pub fn item_path(doc: &VectorDoc, item: VectorItem) -> Option<PathData> {
     match item {
         VectorItem::Path(i) => doc.paths.get(i).map(|p| parse_path_lenient(&p.d).0),
-        VectorItem::Text(_) => None,
+        VectorItem::Text(_) | VectorItem::Image(_) => None,
     }
 }
 
@@ -2678,9 +2733,14 @@ pub fn text_bbox(text: &VectorText) -> Rect2 {
     Rect2 { min: Vec2::new(left, text.y - TEXT_ASCENT_EM * size), max: Vec2::new(left + width, text.y + TEXT_DESCENT_EM * size) }
 }
 
-/// Bounding box of an item: the exact outline box of a path (stroke not included), the estimated box of a text.
+/// Bounding box of an item: exact outline box of a path, estimated box of a text, or rectangle of an image.
 pub fn item_bbox(doc: &VectorDoc, item: VectorItem) -> Option<Rect2> {
     match item {
+        VectorItem::Image(i) => doc.images.get(i).and_then(|im| {
+            let min = Vec2::new(im.x, im.y);
+            let max = Vec2::new(im.x + im.width.max(0.0), im.y + im.height.max(0.0));
+            (finite(min) && finite(max)).then_some(Rect2::from_points(min, max))
+        }),
         VectorItem::Path(_) => item_path(doc, item)?.bbox(),
         VectorItem::Text(i) => doc.texts.get(i).map(text_bbox).filter(|b| finite(b.min) && finite(b.max)),
     }
@@ -2719,6 +2779,7 @@ fn reorder_list<T>(list: &mut Vec<T>, index: usize, movement: ZMove) -> Option<u
 /// Texts always paint above paths, so an item only moves among the elements of its kind.
 pub fn reorder(doc: &mut VectorDoc, item: VectorItem, movement: ZMove) -> Option<VectorItem> {
     match item {
+        VectorItem::Image(i) => reorder_list(&mut doc.images, i, movement).map(VectorItem::Image),
         VectorItem::Path(i) => reorder_list(&mut doc.paths, i, movement).map(VectorItem::Path),
         VectorItem::Text(i) => reorder_list(&mut doc.texts, i, movement).map(VectorItem::Text),
     }
@@ -2729,6 +2790,14 @@ pub fn duplicate(doc: &mut VectorDoc, item: VectorItem, offset: Vec2) -> Option<
     let offset = if finite(offset) { offset } else { Vec2::ZERO };
     let m = Affine2::translate(offset.x, offset.y);
     match item {
+        VectorItem::Image(i) => {
+            let mut copy = doc.images.get(i)?.clone();
+            copy.id = unique_id(doc, if copy.id.is_empty() { "image" } else { id_prefix(&copy.id) });
+            copy.locked = false;
+            doc.images.insert(i + 1, copy);
+            transform_item(doc, VectorItem::Image(i + 1), &m);
+            Some(VectorItem::Image(i + 1))
+        }
         VectorItem::Path(i) => {
             let mut copy = doc.paths.get(i)?.clone();
             copy.id = unique_id(doc, if copy.id.is_empty() { "path" } else { id_prefix(&copy.id) });
@@ -2751,6 +2820,7 @@ pub fn duplicate(doc: &mut VectorDoc, item: VectorItem, offset: Vec2) -> Option<
 /// Remove an item and return it.
 pub fn delete(doc: &mut VectorDoc, item: VectorItem) -> Option<VectorElement> {
     match item {
+        VectorItem::Image(i) if i < doc.images.len() => Some(VectorElement::Image(doc.images.remove(i))),
         VectorItem::Path(i) if i < doc.paths.len() => Some(VectorElement::Path(doc.paths.remove(i))),
         VectorItem::Text(i) if i < doc.texts.len() => Some(VectorElement::Text(doc.texts.remove(i))),
         _ => None,
@@ -2768,6 +2838,10 @@ pub fn delete_many(doc: &mut VectorDoc, items: &[VectorItem]) -> usize {
 /// Set the layer name of an item.
 pub fn rename(doc: &mut VectorDoc, item: VectorItem, name: &str) -> bool {
     match item {
+        VectorItem::Image(i) if i < doc.images.len() => {
+            doc.images[i].name = name.to_owned();
+            true
+        }
         VectorItem::Path(i) if i < doc.paths.len() => {
             doc.paths[i].name = name.to_owned();
             true
@@ -2786,6 +2860,20 @@ fn transform_item(doc: &mut VectorDoc, item: VectorItem, m: &Affine2) -> bool {
         return false;
     }
     match item {
+        VectorItem::Image(i) => {
+            let Some(im) = doc.images.get_mut(i) else { return false };
+            let p0 = m.apply(Vec2::new(im.x, im.y));
+            let p1 = m.apply(Vec2::new(im.x + im.width, im.y + im.height));
+            if !finite(p0) || !finite(p1) {
+                return false;
+            }
+            let r = Rect2::from_points(p0, p1);
+            im.x = r.min.x + 0.0;
+            im.y = r.min.y + 0.0;
+            im.width = r.width().max(1.0);
+            im.height = r.height().max(1.0);
+            true
+        }
         VectorItem::Path(i) => {
             let Some(path) = doc.paths.get_mut(i) else { return false };
             let data = parse_path_lenient(&path.d).0;
@@ -2921,10 +3009,17 @@ fn item_hit(doc: &VectorDoc, item: VectorItem, p: Vec2, tolerance: f32) -> bool 
         return false;
     }
     match item {
+        VectorItem::Image(i) => {
+            let im = &doc.images[i];
+            im.opacity > 0.0
+                && im.width > 0.0
+                && im.height > 0.0
+                && rect_distance(Rect2::from_points(Vec2::new(im.x, im.y), Vec2::new(im.x + im.width, im.y + im.height)), p) <= tolerance
+        }
         VectorItem::Path(i) => {
             let path = &doc.paths[i];
-            let filled = is_painted(&path.fill);
-            let stroked = is_painted(&path.stroke) && path.stroke_width > 0.0;
+            let filled = is_painted_in(doc, &path.fill);
+            let stroked = is_painted_in(doc, &path.stroke) && path.stroke_width > 0.0;
             if !filled && !stroked {
                 return false;
             }
@@ -2938,7 +3033,7 @@ fn item_hit(doc: &VectorDoc, item: VectorItem, p: Vec2, tolerance: f32) -> bool 
         }
         VectorItem::Text(i) => {
             let text = &doc.texts[i];
-            is_painted(&text.fill) && !text.text.is_empty() && rect_distance(text_bbox(text), p) <= tolerance
+            is_painted_in(doc, &text.fill) && !text.text.is_empty() && rect_distance(text_bbox(text), p) <= tolerance
         }
     }
 }
@@ -3419,24 +3514,92 @@ impl SvgStyle {
         }
     }
 
-    /// The `fill` or `stroke` to store: `currentColor` resolved, the matching opacity folded into the colour.
-    fn paint(&self, paint: &str, opacity: f32) -> String {
+    /// The `fill` or `stroke` to store: `currentColor` resolved, local `url(#id)` kept if defined,
+    /// undefined `url(...)` turned into its fallback colour or `#808080`, and opacity folded in.
+    fn paint(&self, paint: &str, opacity: f32, doc: &VectorDoc) -> String {
         let paint = if paint.eq_ignore_ascii_case("currentcolor") { self.color.as_str() } else { paint };
-        match parse_color(paint) {
+        let trimmed = paint.trim();
+        if trimmed.to_ascii_lowercase().starts_with("url(") {
+            let close = trimmed.find(')');
+            let url_part = close.map_or(trimmed, |k| &trimmed[..=k]);
+            if let Some(id) = local_gradient_ref(url_part)
+                && doc.gradients.iter().any(|g| g.id == id && !g.stops.is_empty())
+            {
+                return format!("url(#{id})");
+            }
+            let fallback = close.map(|k| trimmed[k + 1..].trim()).unwrap_or("");
+            return if fallback.is_empty() { "#808080".into() } else { fallback.to_owned() };
+        }
+        match parse_color(trimmed) {
             Some(color) if opacity < 1.0 && !color.is_transparent() => color.with_opacity(opacity).to_hex(),
-            _ => paint.to_owned(),
+            _ => trimmed.to_owned(),
         }
     }
 }
 
-/// A paint as written, except that a reference to a paint server (gradient, pattern), which this
-/// document model cannot hold, becomes its fallback colour or a neutral grey.
+/// Keep raw paint strings during style inheritance; `url(#id)` is validated against `doc.gradients` when emitted.
 fn svg_paint_value(value: &str) -> String {
-    if value.to_ascii_lowercase().starts_with("url(") {
-        let fallback = value.find(')').map(|k| value[k + 1..].trim()).unwrap_or("");
-        return if fallback.is_empty() { "#808080".into() } else { fallback.to_owned() };
-    }
     value.to_owned()
+}
+
+/// Parse a gradient coordinate: either a percentage (`50%` -> `0.5`) or a float (`0.5` or px for userSpaceOnUse).
+fn grad_coord(attrs: &[(&str, String)], name: &str, units: GradientUnits, default: f32) -> f32 {
+    let Some(raw) = svg_attr(attrs, name).map(str::trim) else { return default };
+    if let Some(pct) = raw.strip_suffix('%') {
+        return pct.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map_or(default, |v| v / 100.0);
+    }
+    let val = raw.parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(default);
+    match units {
+        GradientUnits::ObjectBoundingBox => val,
+        GradientUnits::UserSpaceOnUse => val,
+    }
+}
+
+fn parse_gradient_stop(attrs: &[(&str, String)]) -> GradientStop {
+    let mut offset = svg_attr(attrs, "offset").and_then(unit_interval).unwrap_or(0.0);
+    let mut color = svg_attr(attrs, "stop-color").unwrap_or("#000000").trim().to_owned();
+    let mut opacity = svg_attr(attrs, "stop-opacity").and_then(unit_interval).unwrap_or(1.0);
+    if let Some(inline) = svg_attr(attrs, "style") {
+        for decl in inline.split(';') {
+            if let Some((k, v)) = decl.split_once(':') {
+                let v = v.trim();
+                match k.trim() {
+                    "stop-color" if !v.is_empty() => color = v.to_owned(),
+                    "stop-opacity" => {
+                        if let Some(op) = unit_interval(v) {
+                            opacity = op;
+                        }
+                    }
+                    "offset" => {
+                        if let Some(off) = unit_interval(v) {
+                            offset = off;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    GradientStop { offset, color, opacity }
+}
+
+fn parse_data_image_href(href: &str) -> Option<(String, String)> {
+    let rest = href.trim().strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let mut parts = meta.split(';');
+    let mime = parts.next()?.trim().to_ascii_lowercase();
+    if !matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/jpg" | "image/webp") {
+        return None;
+    }
+    if !parts.any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    let clean: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() {
+        return None;
+    }
+    let norm_mime = if mime == "image/jpg" { "image/jpeg".to_owned() } else { mime };
+    Some((norm_mime, clean))
 }
 
 struct SvgText {
@@ -3452,6 +3615,10 @@ struct SvgText {
 enum SvgNodeKind {
     /// `<svg>`, `<g>`, `<a>`, `<switch>`: passes its style and transform on to its children.
     Group { style: SvgStyle, ctm: Affine2 },
+    /// `<defs>`: holds reusable gradients.
+    Defs,
+    /// `<linearGradient>` or `<radialGradient>` collecting `<stop>` children.
+    Gradient(VectorGradient),
     /// An element whose content is not imported.
     Skip,
     /// An open `<text>` collecting its character data.
@@ -3583,6 +3750,47 @@ pub fn import_svg(text: &str) -> Result<VectorDoc, SvgError> {
                         SvgNodeKind::Group { style, ctm }
                     }
                     Some(SvgNodeKind::Skip | SvgNodeKind::Title(_)) => SvgNodeKind::Skip,
+                    Some(SvgNodeKind::Defs) => match local {
+                        "linearGradient" => {
+                            let id = svg_attr(&attrs, "id").map(str::trim).unwrap_or("").to_owned();
+                            let units = match svg_attr(&attrs, "gradientUnits").map(str::trim) {
+                                Some("userSpaceOnUse") => GradientUnits::UserSpaceOnUse,
+                                _ => GradientUnits::ObjectBoundingBox,
+                            };
+                            let kind = GradientKind::Linear {
+                                x1: grad_coord(&attrs, "x1", units, 0.0),
+                                y1: grad_coord(&attrs, "y1", units, 0.0),
+                                x2: grad_coord(&attrs, "x2", units, 1.0),
+                                y2: grad_coord(&attrs, "y2", units, 0.0),
+                            };
+                            SvgNodeKind::Gradient(VectorGradient { id, kind, units, stops: Vec::new() })
+                        }
+                        "radialGradient" => {
+                            let id = svg_attr(&attrs, "id").map(str::trim).unwrap_or("").to_owned();
+                            let units = match svg_attr(&attrs, "gradientUnits").map(str::trim) {
+                                Some("userSpaceOnUse") => GradientUnits::UserSpaceOnUse,
+                                _ => GradientUnits::ObjectBoundingBox,
+                            };
+                            let kind = GradientKind::Radial {
+                                cx: grad_coord(&attrs, "cx", units, 0.5),
+                                cy: grad_coord(&attrs, "cy", units, 0.5),
+                                r: grad_coord(&attrs, "r", units, 0.5),
+                                fx: svg_attr(&attrs, "fx").map(|_| grad_coord(&attrs, "fx", units, 0.5)),
+                                fy: svg_attr(&attrs, "fy").map(|_| grad_coord(&attrs, "fy", units, 0.5)),
+                            };
+                            SvgNodeKind::Gradient(VectorGradient { id, kind, units, stops: Vec::new() })
+                        }
+                        _ => SvgNodeKind::Skip,
+                    },
+                    Some(SvgNodeKind::Gradient(_)) => {
+                        if local == "stop" {
+                            let stop = parse_gradient_stop(&attrs);
+                            if let Some(SvgNode { kind: SvgNodeKind::Gradient(g), .. }) = stack.last_mut() {
+                                g.stops.push(stop);
+                            }
+                        }
+                        SvgNodeKind::Skip
+                    }
                     Some(SvgNodeKind::Text(_) | SvgNodeKind::Span) => {
                         if matches!(local, "tspan" | "a" | "textPath") { SvgNodeKind::Span } else { SvgNodeKind::Skip }
                     }
@@ -3591,6 +3799,31 @@ pub fn import_svg(text: &str) -> Result<VectorDoc, SvgError> {
                         let name_attr = svg_attr(&attrs, "data-name").or_else(|| svg_attr(&attrs, "inkscape:label")).unwrap_or("").to_owned();
                         let locked = svg_attr(&attrs, "data-locked").is_some_and(|v| v.trim() == "true");
                         match local {
+                            "defs" => SvgNodeKind::Defs,
+                            "linearGradient" | "radialGradient" => {
+                                let id = svg_attr(&attrs, "id").map(str::trim).unwrap_or("").to_owned();
+                                let units = match svg_attr(&attrs, "gradientUnits").map(str::trim) {
+                                    Some("userSpaceOnUse") => GradientUnits::UserSpaceOnUse,
+                                    _ => GradientUnits::ObjectBoundingBox,
+                                };
+                                let kind = if local == "linearGradient" {
+                                    GradientKind::Linear {
+                                        x1: grad_coord(&attrs, "x1", units, 0.0),
+                                        y1: grad_coord(&attrs, "y1", units, 0.0),
+                                        x2: grad_coord(&attrs, "x2", units, 1.0),
+                                        y2: grad_coord(&attrs, "y2", units, 0.0),
+                                    }
+                                } else {
+                                    GradientKind::Radial {
+                                        cx: grad_coord(&attrs, "cx", units, 0.5),
+                                        cy: grad_coord(&attrs, "cy", units, 0.5),
+                                        r: grad_coord(&attrs, "r", units, 0.5),
+                                        fx: svg_attr(&attrs, "fx").map(|_| grad_coord(&attrs, "fx", units, 0.5)),
+                                        fy: svg_attr(&attrs, "fy").map(|_| grad_coord(&attrs, "fy", units, 0.5)),
+                                    }
+                                };
+                                SvgNodeKind::Gradient(VectorGradient { id, kind, units, stops: Vec::new() })
+                            }
                             "g" | "a" | "switch" => SvgNodeKind::Group { style: style.child(&attrs), ctm: ctm.multiply(&own) },
                             "svg" => {
                                 // A nested viewport: only its offset is honoured.
@@ -3599,6 +3832,38 @@ pub fn import_svg(text: &str) -> Result<VectorDoc, SvgError> {
                                     svg_attr(&attrs, "y").and_then(|v| svg_length(v, style.font_size, viewport.y)).unwrap_or(0.0),
                                 );
                                 SvgNodeKind::Group { style: style.child(&attrs), ctm: ctm.multiply(&offset) }
+                            }
+                            "image" => {
+                                let style = style.child(&attrs);
+                                let ctm = ctm.multiply(&own);
+                                let href = svg_attr(&attrs, "href").or_else(|| svg_attr(&attrs, "xlink:href"));
+                                if let Some((mime, data_b64)) = href.and_then(parse_data_image_href) {
+                                    let x = svg_attr(&attrs, "x").and_then(|v| svg_length(v, style.font_size, viewport.x)).unwrap_or(0.0);
+                                    let y = svg_attr(&attrs, "y").and_then(|v| svg_length(v, style.font_size, viewport.y)).unwrap_or(0.0);
+                                    let w = svg_attr(&attrs, "width").and_then(|v| svg_length(v, style.font_size, viewport.x)).unwrap_or(0.0);
+                                    let h = svg_attr(&attrs, "height").and_then(|v| svg_length(v, style.font_size, viewport.y)).unwrap_or(0.0);
+                                    if w > 0.0 && h > 0.0 {
+                                        let p0 = ctm.apply(Vec2::new(x, y));
+                                        let p1 = ctm.apply(Vec2::new(x + w, y + h));
+                                        let rect = Rect2::from_points(p0, p1);
+                                        let reference = svg_attr(&attrs, "data-reference").is_some_and(|v| v.trim() == "true");
+                                        doc.images.push(VectorImage {
+                                            id: import_id(&doc, &attrs, "image"),
+                                            name: name_attr,
+                                            x: rect.min.x + 0.0,
+                                            y: rect.min.y + 0.0,
+                                            width: rect.width(),
+                                            height: rect.height(),
+                                            opacity: style.opacity,
+                                            visible: !style.display_none && !style.hidden,
+                                            locked,
+                                            reference,
+                                            mime,
+                                            data_b64: data_b64.into(),
+                                        });
+                                    }
+                                }
+                                SvgNodeKind::Skip
                             }
                             "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
                                 let style = style.child(&attrs);
@@ -3609,8 +3874,8 @@ pub fn import_svg(text: &str) -> Result<VectorDoc, SvgError> {
                                     doc.paths.push(VectorPath {
                                         id: import_id(&doc, &attrs, local),
                                         d: outline.to_svg_d(),
-                                        fill: style.paint(&style.fill, style.fill_opacity),
-                                        stroke: style.paint(&style.stroke, style.stroke_opacity),
+                                        fill: style.paint(&style.fill, style.fill_opacity, &doc),
+                                        stroke: style.paint(&style.stroke, style.stroke_opacity, &doc),
                                         stroke_width: if stroke_width.is_finite() { stroke_width } else { style.stroke_width },
                                         name: name_attr,
                                         opacity: style.opacity,
@@ -3685,7 +3950,7 @@ fn finish_svg_node(doc: &mut VectorDoc, kind: SvgNodeKind) {
                 x: position.x + 0.0,
                 y: position.y + 0.0,
                 font_size,
-                fill: text.style.paint(&text.style.fill, text.style.fill_opacity),
+                fill: text.style.paint(&text.style.fill, text.style.fill_opacity, doc),
                 font_family: text.style.font_family.clone(),
                 anchor: text.style.text_anchor,
                 name: text.name,
@@ -3694,11 +3959,16 @@ fn finish_svg_node(doc: &mut VectorDoc, kind: SvgNodeKind) {
                 locked: text.locked,
             });
         }
+        SvgNodeKind::Gradient(grad) => {
+            if !grad.id.is_empty() && !grad.stops.is_empty() {
+                upsert_gradient(doc, grad);
+            }
+        }
         SvgNodeKind::Title(title) => {
             if doc.name.is_empty() {
                 doc.name = collapse_spaces(&title);
             }
         }
-        SvgNodeKind::Group { .. } | SvgNodeKind::Skip | SvgNodeKind::Span => {}
+        SvgNodeKind::Group { .. } | SvgNodeKind::Defs | SvgNodeKind::Skip | SvgNodeKind::Span => {}
     }
 }

@@ -627,7 +627,88 @@ impl Default for VectorText {
     }
 }
 
-/// A Glifora artboard: `paths` are painted in order (index 0 at the back), then `texts` on top.
+/// Coordinate space of a [`VectorGradient`] (SVG `gradientUnits`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GradientUnits {
+    /// Coordinates are fractions of the painted shape's bounding box (`0.0..=1.0`).
+    #[default]
+    ObjectBoundingBox,
+    /// Coordinates are in document pixels.
+    UserSpaceOnUse,
+}
+
+/// One colour stop along a [`VectorGradient`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    /// Position along the gradient in `0.0..=1.0`.
+    pub offset: f32,
+    /// CSS colour string (e.g. `#22d3ee`).
+    pub color: String,
+    /// Stop opacity in `0.0..=1.0`.
+    #[serde(default = "vector_default_opacity")]
+    pub opacity: f32,
+}
+
+/// Geometry of a [`VectorGradient`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum GradientKind {
+    Linear {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+    },
+    Radial {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fx: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fy: Option<f32>,
+    },
+}
+
+/// Reusable linear or radial gradient stored in [`VectorDoc::gradients`] and referenced as `url(#id)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VectorGradient {
+    pub id: String,
+    #[serde(flatten)]
+    pub kind: GradientKind,
+    #[serde(default)]
+    pub units: GradientUnits,
+    #[serde(default)]
+    pub stops: Vec<GradientStop>,
+}
+
+/// Embedded raster image or tracing reference layer in a [`VectorDoc`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VectorImage {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default = "vector_default_opacity")]
+    pub opacity: f32,
+    #[serde(default = "vector_default_visible")]
+    pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+    /// Reference tracing layers are shown on canvas and in previews, and omitted from clean SVG export by default.
+    #[serde(default)]
+    pub reference: bool,
+    /// Raster MIME type (`image/png`, `image/jpeg`, `image/webp`).
+    pub mime: String,
+    /// Base64-encoded compressed raster bytes shared across history snapshots.
+    pub data_b64: std::sync::Arc<str>,
+}
+
+/// A Glifora artboard: `images` sit at the back, then `paths` in order (index 0 at the back), then `texts` on top.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VectorDoc {
     /// Document name, written as the SVG `<title>`.
@@ -636,6 +717,12 @@ pub struct VectorDoc {
     pub width: f32,
     /// Artboard height in document px.
     pub height: f32,
+    /// Reusable linear and radial gradients referenced by `url(#id)`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gradients: Vec<VectorGradient>,
+    /// Embedded raster images and tracing reference layers, painted behind paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<VectorImage>,
     /// Shapes in paint order, index 0 at the back.
     #[serde(default)]
     pub paths: Vec<VectorPath>,
@@ -646,18 +733,29 @@ pub struct VectorDoc {
 
 impl Default for VectorDoc {
     fn default() -> Self {
-        Self { name: "Novo Vetor".into(), width: 256.0, height: 256.0, paths: Vec::new(), texts: Vec::new() }
+        Self {
+            name: "Novo Vetor".into(),
+            width: 256.0,
+            height: 256.0,
+            gradients: Vec::new(),
+            images: Vec::new(),
+            paths: Vec::new(),
+            texts: Vec::new(),
+        }
     }
 }
 
 impl VectorDoc {
     /// Export a clean standalone SVG string with zero scripts or external references.
     ///
-    /// Paths come first in paint order, then texts. Hidden elements are kept with
-    /// `display="none"`, `opacity` is written only when it is not 1, layer names and
-    /// locks travel as `data-name` / `data-locked`, and every attribute value and text
-    /// node is XML-escaped. `creative::vector_edit::import_svg` reads the result back.
+    /// Reference tracing images (`reference == true`) are omitted; use [`Self::to_svg_with_options`]
+    /// to include them (for canvas rendering or visual previews).
     pub fn to_svg(&self) -> String {
+        self.to_svg_with_options(false)
+    }
+
+    /// Export a standalone SVG string, optionally including reference tracing image layers.
+    pub fn to_svg_with_options(&self, include_reference: bool) -> String {
         let mut out = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}">"#,
             svg_number(self.width),
@@ -665,6 +763,83 @@ impl VectorDoc {
         );
         if !self.name.is_empty() {
             out.push_str(&format!("<title>{}</title>", escape_xml(&self.name)));
+        }
+        let valid_grads: std::collections::HashSet<&str> = self
+            .gradients
+            .iter()
+            .filter(|g| is_safe_svg_id(&g.id) && !g.stops.is_empty())
+            .map(|g| g.id.as_str())
+            .collect();
+        if !valid_grads.is_empty() {
+            out.push_str("<defs>");
+            for g in &self.gradients {
+                if !valid_grads.contains(g.id.as_str()) {
+                    continue;
+                }
+                let units = match g.units {
+                    GradientUnits::ObjectBoundingBox => "objectBoundingBox",
+                    GradientUnits::UserSpaceOnUse => "userSpaceOnUse",
+                };
+                match g.kind {
+                    GradientKind::Linear { x1, y1, x2, y2 } => {
+                        out.push_str(&format!(
+                            r#"<linearGradient id="{}" gradientUnits="{units}" x1="{}" y1="{}" x2="{}" y2="{}">"#,
+                            escape_xml(&g.id),
+                            svg_number(x1),
+                            svg_number(y1),
+                            svg_number(x2),
+                            svg_number(y2)
+                        ));
+                        push_svg_stops(&mut out, &g.stops);
+                        out.push_str("</linearGradient>");
+                    }
+                    GradientKind::Radial { cx, cy, r, fx, fy } => {
+                        out.push_str(&format!(
+                            r#"<radialGradient id="{}" gradientUnits="{units}" cx="{}" cy="{}" r="{}""#,
+                            escape_xml(&g.id),
+                            svg_number(cx),
+                            svg_number(cy),
+                            svg_number(r.max(0.0))
+                        ));
+                        if let Some(fx) = fx {
+                            out.push_str(&format!(r#" fx="{}""#, svg_number(fx)));
+                        }
+                        if let Some(fy) = fy {
+                            out.push_str(&format!(r#" fy="{}""#, svg_number(fy)));
+                        }
+                        out.push('>');
+                        push_svg_stops(&mut out, &g.stops);
+                        out.push_str("</radialGradient>");
+                    }
+                }
+            }
+            out.push_str("</defs>");
+        }
+        for img in &self.images {
+            if img.reference && !include_reference {
+                continue;
+            }
+            let Some(mime) = safe_raster_mime(&img.mime) else { continue };
+            if img.data_b64.is_empty() || !is_clean_base64(&img.data_b64) {
+                continue;
+            }
+            out.push_str("<image");
+            if !img.id.is_empty() {
+                out.push_str(&format!(r#" id="{}""#, escape_xml(&img.id)));
+            }
+            out.push_str(&format!(
+                r#" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none" href="data:{mime};base64,{}""#,
+                svg_number(img.x),
+                svg_number(img.y),
+                svg_number(img.width.max(0.0)),
+                svg_number(img.height.max(0.0)),
+                img.data_b64
+            ));
+            if img.reference {
+                out.push_str(r#" data-reference="true""#);
+            }
+            push_svg_common_attrs(&mut out, img.opacity, img.visible, img.locked, &img.name);
+            out.push_str("/>");
         }
         for p in &self.paths {
             out.push_str("<path");
@@ -674,8 +849,8 @@ impl VectorDoc {
             out.push_str(&format!(
                 r#" d="{}" fill="{}" stroke="{}" stroke-width="{}""#,
                 escape_xml(&p.d),
-                escape_xml(svg_paint(&p.fill)),
-                escape_xml(svg_paint(&p.stroke)),
+                escape_xml(svg_paint_for(&p.fill, &valid_grads)),
+                escape_xml(svg_paint_for(&p.stroke, &valid_grads)),
                 svg_number(p.stroke_width.max(0.0))
             ));
             if p.fill_rule == FillRule::EvenOdd {
@@ -694,7 +869,7 @@ impl VectorDoc {
                 svg_number(t.x),
                 svg_number(t.y),
                 svg_number(t.font_size.max(0.0)),
-                escape_xml(svg_paint(&t.fill))
+                escape_xml(svg_paint_for(&t.fill, &valid_grads))
             ));
             if !t.font_family.trim().is_empty() {
                 out.push_str(&format!(r#" font-family="{}""#, escape_xml(t.font_family.trim())));
@@ -710,6 +885,69 @@ impl VectorDoc {
         out.push_str("</svg>");
         out
     }
+}
+
+fn push_svg_stops(out: &mut String, stops: &[GradientStop]) {
+    for s in stops {
+        let off = if s.offset.is_finite() { s.offset.clamp(0.0, 1.0) } else { 0.0 };
+        let col = svg_paint(&s.color);
+        let col = if col == "none" { "#000000" } else { col };
+        out.push_str(&format!(r#"<stop offset="{}" stop-color="{}""#, svg_number(off), escape_xml(col)));
+        let op = if s.opacity.is_finite() { s.opacity.clamp(0.0, 1.0) } else { 1.0 };
+        if op != 1.0 {
+            out.push_str(&format!(r#" stop-opacity="{op}""#));
+        }
+        out.push_str("/>");
+    }
+}
+
+fn is_safe_svg_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn safe_raster_mime(mime: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn is_clean_base64(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'\n' | b'\r'))
+}
+
+/// Paint value for a `fill`/`stroke` attribute: allows `url(#id)` ONLY when `id` is a local
+/// gradient defined inside this document's `<defs>`. Never emits external URLs.
+fn svg_paint_for<'a>(paint: &'a str, valid_grads: &std::collections::HashSet<&str>) -> &'a str {
+    let paint = paint.trim();
+    if paint.is_empty() {
+        return "none";
+    }
+    if paint.to_ascii_lowercase().contains("url(") {
+        if let Some(id) = local_gradient_ref(paint)
+            && valid_grads.contains(id)
+        {
+            return paint;
+        }
+        return "none";
+    }
+    paint
+}
+
+/// Extracts `id` from `url(#id)` (case-insensitive `url`, optional quotes/spaces) if it is a safe local ID.
+pub fn local_gradient_ref(paint: &str) -> Option<&str> {
+    let trimmed = paint.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("url(") || !trimmed.ends_with(')') {
+        return None;
+    }
+    let inner = trimmed[4..trimmed.len() - 1].trim().trim_matches(|c| c == '"' || c == '\'');
+    let id = inner.strip_prefix('#')?;
+    is_safe_svg_id(id).then_some(id)
 }
 
 /// Append the attributes shared by every Glifora element: opacity, visibility, lock and layer name.

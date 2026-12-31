@@ -21,7 +21,7 @@ pub mod updates;
 
 pub use consent::shown_whole;
 pub use desk::{Desk, attend};
-pub use act::{Caller, Command, Outcome, Refusal, Risk, later};
+pub use act::{Caller, CliCall, Command, Outcome, Refusal, Risk, later, parse_cli_do};
 pub use host::{close, column, open, page, run};
 pub use place::{Place, change_kept, keep, kept};
 pub use part::{Entry, check_desk, Group, Info, Kind, Note, Part, failed, job, pick, press};

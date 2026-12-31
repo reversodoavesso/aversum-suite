@@ -14,11 +14,13 @@ mod blue;
 mod clips;
 mod commands;
 mod desktop;
+mod desktops;
 mod displays;
 mod edge;
 mod emoji;
 mod glance;
 mod hint;
+mod inputs;
 mod keys;
 mod launcher;
 mod look;
@@ -172,6 +174,7 @@ enum Kind {
     Displays,
     Commands,
     Weather,
+    Inputs,
     Menu,
     More,
     Tray,
@@ -257,9 +260,22 @@ fn toggle_panel<V: Render>(
     }
 }
 
-/// Panels grow and shrink with the text in them.
+/// Panels grow and shrink with the text in them. On multi-monitor setups, targets the screen containing the pointer.
 fn panel_bounds([x, width, height]: [f32; 3]) -> Option<Bounds<Pixels>> {
-    let screen = win::screen()?;
+    let screen = if edge::dock().all_monitors {
+        let cur = win::cursor();
+        win::displays()
+            .into_iter()
+            .find(|d| {
+                cur.is_some_and(|(cx, cy)| {
+                    cx >= d.info.rect.left && cx < d.info.rect.right && cy >= d.info.rect.top && cy < d.info.rect.bottom
+                })
+            })
+            .map(|d| win::screen_of(&d.info))
+            .or_else(win::screen)?
+    } else {
+        win::screen()?
+    };
     let scale = kit::style::current().text_scale();
     Some(edge::beside(&screen, &edge::dock(), x, width * scale, height * scale))
 }
@@ -308,6 +324,7 @@ fn message(args: &[String]) -> &str {
         Some("--displays") => "displays",
         Some("--commands") => "commands",
         Some("--weather") => "weather",
+        Some("--inputs") => "inputs",
         Some("--style") => apps::dock::CHANGED,
         Some("--settings") => apps::dock::SETTINGS,
         // For the window in front, as Win and an arrow do.
@@ -390,6 +407,7 @@ fn main() {
         cx.set_global(Taskbar { hider, shown: false });
         cx.observe_global::<kit::Palette>(refit_panel).detach();
         cx.on_app_quit(|cx| {
+            desktops::restore_all(cx);
             tray::end(cx);
             shell::stop(cx);
             // Give the taskbar back before the process ends.
@@ -399,6 +417,8 @@ fn main() {
             async {}
         })
         .detach();
+        desktops::init(cx);
+        inputs::init(cx);
         if shell_mode {
             let (band, edge) = edge::kept(&edge::dock(), kit::style::current().text_scale());
             shell::start(band, edge, cx);

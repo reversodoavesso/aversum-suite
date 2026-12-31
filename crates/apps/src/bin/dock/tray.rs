@@ -130,6 +130,7 @@ pub fn set(on: bool, cx: &mut App) {
         return follow(Host::Made(made()), cx);
     }
     cx.spawn(async move |cx| {
+        rf_win::dock::badges::set_enabled(true);
         let cfg = TrayHostConfig {
             rect_packing: Some(RectPacking::OriginSize),
             standalone: crate::shell::is_shell(),
@@ -139,8 +140,12 @@ pub fn set(on: bool, cx: &mut App) {
         cx.update(|cx| match started {
             Ok(host) if cx.global::<Wanted>().0 && !cx.has_global::<Tray>() => follow(Host::Windows(host), cx),
             // Turned off meanwhile. Ending it waits, too.
-            Ok(host) => cx.background_spawn(async move { drop(host) }).detach(),
+            Ok(host) => {
+                rf_win::dock::badges::set_enabled(false);
+                cx.background_spawn(async move { drop(host) }).detach();
+            }
             Err(e) => {
+                rf_win::dock::badges::set_enabled(false);
                 cx.global_mut::<Wanted>().0 = false;
                 eprintln!("no tray icons: {e}");
             }
@@ -150,6 +155,7 @@ pub fn set(on: bool, cx: &mut App) {
 }
 
 fn stop(cx: &mut App) {
+    rf_win::dock::badges::set_enabled(false);
     if cx.has_global::<Tray>() {
         let tray = cx.remove_global::<Tray>();
         if let Host::Windows(host) = tray.host {

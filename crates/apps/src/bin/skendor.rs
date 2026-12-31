@@ -20,6 +20,8 @@ use gpui::{AnyElement, AppContext as _};
 const MAIN_SCENE: &str = "raw/scenes/main.scene.json";
 
 use std::{ffi::OsString, path::{Path, PathBuf}};
+#[path = "skendor/ops.rs"]
+mod ops;
 #[path = "skendor/project_io.rs"]
 mod project_io;
 #[path = "skendor/session.rs"]
@@ -32,11 +34,57 @@ const TIMECYCLES: [&str; 4] = ["day", "sunset", "night", "fog"];
 acts! {
     InitProject { path: String, name: String },
     OpenProject { path: String },
+    GetDoc,
+    RenderPreview {
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        region: Option<apps::mcp_image::CropRegion>,
+        #[serde(default)]
+        grid: Option<bool>,
+    },
     BuildProject,
     ScanAssets,
     AddNode { name: String },
+    UpdateNode {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        position: Option<[f32; 3]>,
+        #[serde(default)]
+        rotation_deg: Option<[f32; 3]>,
+        #[serde(default)]
+        scale: Option<[f32; 3]>,
+        #[serde(default)]
+        asset_id: Option<String>,
+    },
+    RemoveNode {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+    },
     SelectNode { index: usize },
+    SetCamera {
+        #[serde(default)]
+        preset: Option<String>,
+        #[serde(default)]
+        position: Option<[f32; 3]>,
+        #[serde(default)]
+        target: Option<[f32; 3]>,
+        #[serde(default)]
+        fov_deg: Option<f32>,
+    },
     SetTimecycle { preset: String },
+    Batch {
+        ops: Vec<serde_json::Value>,
+        #[serde(default)]
+        preview: Option<bool>,
+    },
     Handoff { to: String, action: String, payload_json: String },
     ExportScene,
     Undo,
@@ -64,13 +112,19 @@ impl Part for SkendorApp {
         .commands(&[
             Command::reaches("init-project", "Creates a new studio.json project folder", m!("Cria uma nova pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo","name":"Demo"}"#),
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("get-doc", "Returns scene nodes, transforms, camera, timecycle and project asset summary").private(),
+            Command::read("render-preview", "Renders the 3D scene from the active camera as an in-memory PNG preview image").with(r#"{"max_size":768,"grid":false}"#).private(),
             Command::change("build-project", "Compiles all dirty assets for Gravora Engine"),
             Command::change("scan-assets", "Discovers unregistered files inside raw/"),
             Command::change("add-node", "Adds a scene node").with(r#"{"name":"Light_01"}"#),
+            Command::change("update-node", "Updates a scene node's name, position, rotation_deg, scale or asset_id").with(r#"{"index":0,"position":[2.0,0.5,-1.0],"rotation_deg":[0.0,45.0,0.0],"scale":[1.0,2.0,1.0]}"#),
+            Command::change("remove-node", "Removes a scene node by index or id (undoable)").with(r#"{"index":0}"#),
             Command::read("select-node", "Selects a scene node by index").with(r#"{"index":0}"#),
+            Command::change("set-camera", "Sets the 3D viewport camera by preset (perspective/top/front/side/reset) or coordinates").with(r#"{"preset":"perspective","fov_deg":45.0}"#),
             Command::change("set-timecycle", "Selects the active timecycle preset").with(r#"{"preset":"sunset"}"#),
+            Command::change("batch", "Atomically applies multiple scene/node/camera ops in one undo step").with(r#"{"ops":[{"op":"add-node","name":"Pillar","position":[0.0,1.0,0.0]}],"preview":true}"#).private(),
             Command::change("handoff", "Creates a cross-app handoff ticket").with(r#"{"to":"cromel","action":"edit","payload_json":"{}"}"#),
-            Command::read("export-scene", "Exports current scene as auriga-scene v1 JSON"),
+            Command::read("export-scene", "Exports current scene as auriga-scene v1 JSON").private(),
             Command::change("undo", "Undoes the last edit"),
             Command::change("redo", "Redoes the last undone edit"),
         ])
@@ -95,6 +149,15 @@ impl Part for SkendorApp {
 
     fn title(&self, _: &gpui::App) -> SharedString { self.files.title(Self::INFO.title()) }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { max_size, region, grid } = act else { return None };
+        if self.busy || self.files.blocked() || !self.recovery.ready() { return None; }
+        let doc = self.files.committed().clone();
+        let selected = self.selected_node;
+        let args = ops::PreviewArgs { max_size, region, grid };
+        Some(Box::new(move || ops::render_preview_value(&doc, selected, &args).map_err(Refusal::Failed)))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if self.busy || self.files.blocked() { return failed(t!("Aguarde a operação de arquivo terminar.")); }
         let switching = matches!(&act, Act::OpenProject { .. } | Act::InitProject { .. });
@@ -111,6 +174,10 @@ impl Part for SkendorApp {
                 self.open_project(Some(path.into()), None, None, window, cx);
                 return done();
             }
+            Act::GetDoc => {
+                return Ok(ops::doc_summary(self.files.committed(), self.selected_node, self.project.as_ref()));
+            }
+            Act::RenderPreview { .. } => return Err(Refusal::Failed("preview requires a background request".into())),
             Act::BuildProject | Act::ScanAssets => {
                 let Some(project) = &self.project else { return failed(t!("Nenhum projeto aberto.")); };
                 let build = matches!(act, Act::BuildProject);
@@ -158,6 +225,51 @@ impl Part for SkendorApp {
                 if index < self.files.committed().nodes.len() {
                     self.selected_node = Some(index);
                 }
+            }
+            Act::UpdateNode { index, id, name, position, rotation_deg, scale, asset_id } => {
+                let mut next = self.files.committed().clone();
+                let ni = ops::resolve_node(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let node = &mut next.nodes[ni];
+                if let Some(n) = name.filter(|s| !s.trim().is_empty()) { node.name = n.trim().to_owned(); }
+                if let Some(p) = position { node.position = p; }
+                if let Some(r) = rotation_deg { node.rotation_deg = r; }
+                if let Some(s) = scale { node.scale = s; }
+                if let Some(a) = asset_id { node.asset_id = (!a.trim().is_empty()).then_some(a); }
+                self.selected_node = Some(ni);
+                self.files.history_mut().push("update-node", Actor::Human, next);
+            }
+            Act::RemoveNode { index, id } => {
+                let mut next = self.files.committed().clone();
+                let ni = ops::resolve_node(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                next.nodes.remove(ni);
+                self.selected_node = (!next.nodes.is_empty()).then(|| ni.min(next.nodes.len() - 1));
+                self.files.history_mut().push("remove-node", Actor::Human, next);
+            }
+            Act::SetCamera { preset, position, target, fov_deg } => {
+                let mut next = self.files.committed().clone();
+                if let Some(p) = preset.as_deref() {
+                    next.camera = ops::camera_from_preset(p).map_err(Refusal::Wrong)?;
+                }
+                if let Some(pos) = position { next.camera.position = pos; }
+                if let Some(tgt) = target { next.camera.target = tgt; }
+                if let Some(fov) = fov_deg { next.camera.fov_deg = fov.clamp(15.0, 120.0); }
+                self.viewport.sync_camera(&next.camera);
+                self.files.history_mut().push("set-camera", Actor::Human, next);
+            }
+            Act::Batch { ops: steps, preview } => {
+                let (next, sel) = ops::run_atomic_batch(self.files.committed(), self.selected_node, &steps)
+                    .map_err(|e| Refusal::Wrong(format!("batch not applied: {e}")))?;
+                let changed = next != *self.files.committed();
+                let reply = apps::mcp_image::batch_reply(steps.len(), changed, preview, || {
+                    ops::render_preview_value(&next, sel, &ops::PreviewArgs::default())
+                }).map_err(Refusal::Failed)?;
+                if changed {
+                    self.selected_node = sel;
+                    self.viewport.sync_camera(&next.camera);
+                    self.files.history_mut().push("batch", Actor::Human, next);
+                    self.checkpoint(window, cx);
+                }
+                return Ok(reply);
             }
             Act::SetTimecycle { preset } => {
                 let mut next = self.files.committed().clone();

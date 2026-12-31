@@ -79,3 +79,15 @@ trust it take nothing signed by another. The public half and the address, the re
 
 `SETUP_SANDBOX` set to an empty folder keeps programs, Start menu and registry apart. A folder for `updates.json` in `SUITE_DATA_DIR`,
 `{"from": "C:\\Users\\name\\versions"}`, says where to look.
+
+### Recovery and validation
+
+After staging and before the first rename, the setup writes and syncs a list of built names, prior existence and a backup timestamp to `incoming/pending.json`. Removing that file commits the swap. While it exists, recovery walks entries in reverse, moves installed candidates back to staging and restores previous files. The catalog determines destination paths. A locked file leaves the pending record and backups for a later retry. Do not clear the staging folder to resolve a failed rollback.
+
+On Windows x86-64 on 2026-12-30, local changes over `b7c28fe`, 20 setup tests passed in isolation (`SETUP_SANDBOX` + `SUITE_DATA_DIR`, 1 ignored) with `cargo test --profile fast -p apps --bin setup -- --test-threads=1` (repeated successfully after the roadmap batch updates, 8.56s standalone / 3.01s in the full sweep). Coverage included fresh installation from fixtures, reuse of compressed assets and delta links, cancellation, damaged input, file replacement failures, isolated registry and Start menu changes. An interruption test reconstructed a partial swap and held a file open during recovery, then confirmed that a second recovery restored the full set. This simulates process interruption. Physical power loss was not tested.
+
+The separate opt-in test used the local `target/release` build (setup 0.2.3, calculator and viewer 0.2.0) and the signed `dist/release` shelf (0.2.6). It installed those programs in a temporary folder, cancelled the first update, verified the old files, retried, then verified the new hashes and that no further update was offered. It does not execute those old binaries. To repeat, use fresh empty directories for `SETUP_SANDBOX` and `SUITE_DATA_DIR`, set `TEST_PREVIOUS_BUILD` and `TEST_SIGNED_RELEASE` to the respective absolute paths, and run `cargo test --profile fast -p apps --bin setup upgrade_from_local_build_to_signed_release -- --ignored --nocapture`.
+
+`Get-AuthenticodeSignature` reported `NotSigned` for `dist/Setup.exe`, `target/release/setup.exe` and `target/publish/release/setup.exe`. The signed update list authenticates the release to the suite. Windows publisher trust still requires a signing identity and a signed candidate.
+
+**Mapped free option (for later evaluation):** [SignPath Foundation](https://signpath.org) provides free Windows Authenticode code signing for OSI-licensed open-source projects via GitHub Actions and accepts maintainers in Brazil (subject to application approval and public open-source compliance). Microsoft Azure Artifact Signing Public Trust does not currently support Brazil; **Certum Open Source (SimplySign cloud)** (~€49/year) is a low-cost fallback if needed.

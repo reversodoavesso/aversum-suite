@@ -12,12 +12,14 @@ pub mod bluetooth_list;
 pub mod calc;
 pub mod canvas2d;
 pub mod creative;
+pub mod desktops;
 pub mod dock;
 pub mod folder;
 pub mod ics;
 #[cfg(windows)]
 pub mod icons;
 pub mod marks;
+pub mod mcp_image;
 pub mod pages;
 #[cfg(windows)]
 pub mod pdf_text;
@@ -25,6 +27,7 @@ pub mod picture;
 pub mod plan;
 pub mod ring;
 pub mod roster;
+pub mod shortcuts;
 pub mod snap;
 pub mod text_file;
 pub mod tiling;

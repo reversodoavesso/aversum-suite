@@ -19,6 +19,7 @@ use creative::Rect2;
 use apps::canvas2d::{self, Canvas2D, Key, ObjectDrag, PointerButton, PointerKind, Stroke};
 use suite::prelude::*;
 
+mod ops;
 mod preview3d;
 mod svg;
 
@@ -94,11 +95,105 @@ fn clamp_wall_height(v: f32) -> f32 {
 
 acts! {
     OpenProject { path: String },
+    GetDoc,
+    RenderPreview {
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        region: Option<apps::mcp_image::CropRegion>,
+        #[serde(default)]
+        grid: Option<bool>,
+    },
     AddRoom { label: String, x: f32, y: f32, width_m: f32, depth_m: f32 },
+    UpdateRoom {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        x: Option<f32>,
+        #[serde(default)]
+        y: Option<f32>,
+        #[serde(default)]
+        width_m: Option<f32>,
+        #[serde(default)]
+        depth_m: Option<f32>,
+    },
+    RemoveRoom { id: String },
+    RoomToWalls {
+        id: String,
+        #[serde(default)]
+        thickness_m: Option<f32>,
+        #[serde(default)]
+        height_m: Option<f32>,
+    },
     AddWall { x1: f32, y1: f32, x2: f32, y2: f32, thickness_m: f32, height_m: f32 },
+    UpdateWall {
+        id: String,
+        #[serde(default)]
+        a: Option<[f32; 2]>,
+        #[serde(default)]
+        b: Option<[f32; 2]>,
+        #[serde(default)]
+        thickness_m: Option<f32>,
+        #[serde(default)]
+        height_m: Option<f32>,
+        #[serde(default)]
+        length_m: Option<f32>,
+    },
+    RemoveWall { id: String },
+    AddOpening {
+        wall_id: String,
+        kind: String,
+        offset_m: f32,
+        #[serde(default)]
+        width_m: Option<f32>,
+        #[serde(default)]
+        height_m: Option<f32>,
+        #[serde(default)]
+        sill_m: Option<f32>,
+        #[serde(default)]
+        hinge_at_end: Option<bool>,
+        #[serde(default)]
+        swing_right: Option<bool>,
+    },
+    RemoveOpening { id: String },
+    AddFixture {
+        kind: String,
+        #[serde(default)]
+        label: Option<String>,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        width_m: Option<f32>,
+        #[serde(default)]
+        depth_m: Option<f32>,
+        #[serde(default)]
+        rotation_deg: Option<f32>,
+    },
+    RemoveFixture { id: String },
+    AddDimension {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        #[serde(default)]
+        offset_m: Option<f32>,
+    },
+    AddRoad {
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        width_m: Option<f32>,
+    },
     SelectRoom { index: usize },
     ToggleLayer { layer: String },
     SetGrid { snap_grid_m: f32 },
+    Batch {
+        ops: Vec<serde_json::Value>,
+        #[serde(default)]
+        preview: Option<bool>,
+    },
+    ExportSvg,
+    ExportDxf,
     ExportBlockout,
     Undo,
     Redo,
@@ -518,12 +613,28 @@ impl Part for PlandraApp {
     const INFO: Info = Info::app("plandra", "Plandra CAD", IconName::Ruler, Group::Apps, 1160., 740.)
         .commands(&[
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("get-doc", "Returns structured floorplan state: rooms, walls, openings, fixtures, dimensions and roads").private(),
+            Command::read("render-preview", "Renders the 2D floorplan as an in-memory PNG preview image").with(r#"{"max_size":768,"grid":false}"#).private(),
             Command::change("add-room", "Adds a snapped rectangular room").with(r#"{"label":"Hall","x":0.0,"y":0.0,"width_m":6.0,"depth_m":4.0}"#),
+            Command::change("update-room", "Renames, moves or resizes a room by id").with(r#"{"id":"room-1","label":"Living","width_m":7.0,"depth_m":5.0}"#),
+            Command::change("remove-room", "Removes a room by id (undoable)").with(r#"{"id":"room-1"}"#),
+            Command::change("room-to-walls", "Generates four perimeter walls from a room rectangle").with(r#"{"id":"room-1","thickness_m":0.2,"height_m":3.0}"#),
             Command::change("add-wall", "Adds a parametric wall segment").with(r#"{"x1":0.0,"y1":0.0,"x2":6.0,"y2":0.0,"thickness_m":0.2,"height_m":3.0}"#),
+            Command::change("update-wall", "Moves endpoints or updates thickness/height/length of a wall by id").with(r#"{"id":"wall-1","thickness_m":0.25,"height_m":3.2}"#),
+            Command::change("remove-wall", "Removes a wall by id (undoable)").with(r#"{"id":"wall-1"}"#),
+            Command::change("add-opening", "Cuts a door or window into a wall").with(r#"{"wall_id":"wall-1","kind":"door","offset_m":1.2,"width_m":0.9}"#),
+            Command::change("remove-opening", "Removes a door or window by id (undoable)").with(r#"{"id":"opening-1"}"#),
+            Command::change("add-fixture", "Places a furniture or fixture block").with(r#"{"kind":"bed_double","x":2.0,"y":2.0,"rotation_deg":0.0}"#),
+            Command::change("remove-fixture", "Removes a fixture by id (undoable)").with(r#"{"id":"fixture-1"}"#),
+            Command::change("add-dimension", "Adds a manual dimension line between two points").with(r#"{"x1":0.0,"y1":0.0,"x2":6.0,"y2":0.0,"offset_m":0.6}"#),
+            Command::change("add-road", "Adds a road polyline with width in meters").with(r#"{"points":[[0.0,-3.0],[10.0,-3.0]],"width_m":4.0}"#),
             Command::read("select-room", "Selects a room by index").with(r#"{"index":0}"#),
             Command::change("toggle-layer", "Toggles visibility of a CAD layer").with(r#"{"layer":"walls"}"#),
             Command::change("set-grid", "Sets snap grid size in meters").with(r#"{"snap_grid_m":0.5}"#),
-            Command::read("export-blockout", "Exports 3D extruded wall AABBs for Gravora Engine"),
+            Command::change("batch", "Atomically applies multiple floorplan ops in one undo step").with(r#"{"ops":[{"op":"add-room","label":"Hall","x":0.0,"y":0.0,"width_m":6.0,"depth_m":4.0}],"preview":true}"#).private(),
+            Command::read("export-svg", "Exports the floorplan as standalone SVG").private(),
+            Command::read("export-dxf", "Exports the floorplan as CAD DXF").private(),
+            Command::read("export-blockout", "Exports 3D extruded wall AABBs for Gravora Engine").private(),
             Command::change("undo", "Undoes the last edit"),
             Command::change("redo", "Redoes the last undone edit"),
         ])
@@ -560,10 +671,20 @@ impl Part for PlandraApp {
 
     fn title(&self, _: &gpui::App) -> SharedString { self.files.title(Self::INFO.title()) }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { max_size, region, grid } = act else { return None };
+        if !self.recovery.ready() { return None; }
+        let doc = self.files.committed().clone();
+        let args = ops::PreviewArgs { max_size, region, grid };
+        Some(Box::new(move || ops::render_preview_value(&doc, &args).map_err(Refusal::Failed)))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if !self.recovery.ready() && !matches!(&act, Act::OpenProject { .. }) { return Err(Refusal::Failed(t!("Abrindo").into())); }
         match act {
             Act::OpenProject { path } => return self.restore(Some(path.into()), cx),
+            Act::GetDoc => return Ok(ops::doc_summary(self.files.committed(), &self.hidden_layers, self.selected.as_ref())),
+            Act::RenderPreview { .. } => return Err(Refusal::Failed("preview requires a background request".into())),
             Act::AddRoom { label, x, y, width_m, depth_m } => {
                 if width_m <= 0.0 || depth_m <= 0.0 {
                     return Err(Refusal::Wrong("room dimensions must be positive".into()));
@@ -576,6 +697,25 @@ impl Part for PlandraApp {
                 self.selected = Some(PlanHit::Room(id));
                 self.files.history_mut().push("add-room", Actor::Human, next);
             }
+            Act::UpdateRoom { id, label, x, y, width_m, depth_m } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({ "op": "update-room", "id": id, "label": label, "x": x, "y": y, "width_m": width_m, "depth_m": depth_m });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("update-room", Actor::Human, next);
+            }
+            Act::RemoveRoom { id } => {
+                let mut next = self.files.committed().clone();
+                plan_edit::delete_room(&mut next, &id).map_err(|e| Refusal::Failed(e.to_string()))?;
+                self.set_selected(None);
+                self.files.history_mut().push("remove-room", Actor::Human, next);
+            }
+            Act::RoomToWalls { id, thickness_m, height_m } => {
+                let mut next = self.files.committed().clone();
+                let th = thickness_m.unwrap_or(plan_edit::DEFAULT_WALL_THICKNESS_M);
+                let h = height_m.unwrap_or(plan_edit::DEFAULT_WALL_HEIGHT_M);
+                plan_edit::room_to_walls(&mut next, &id, th, h).map_err(|e| Refusal::Failed(e.to_string()))?;
+                self.files.history_mut().push("room-to-walls", Actor::Human, next);
+            }
             Act::AddWall { x1, y1, x2, y2, thickness_m, height_m } => {
                 let mut next = self.files.committed().clone();
                 let a = Vec2::new(x1, y1).snap(next.snap_grid_m).to_point();
@@ -585,6 +725,85 @@ impl Part for PlandraApp {
                 self.selected = Some(PlanHit::Wall(id));
                 self.selected_room = None;
                 self.files.history_mut().push("add-wall", Actor::Human, next);
+            }
+            Act::UpdateWall { id, a, b, thickness_m, height_m, length_m } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({ "op": "update-wall", "id": id, "a": a, "b": b, "thickness_m": thickness_m, "height_m": height_m, "length_m": length_m });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("update-wall", Actor::Human, next);
+            }
+            Act::RemoveWall { id } => {
+                let mut next = self.files.committed().clone();
+                plan_edit::delete_wall(&mut next, &id).map_err(|e| Refusal::Failed(e.to_string()))?;
+                self.set_selected(None);
+                self.files.history_mut().push("remove-wall", Actor::Human, next);
+            }
+            Act::AddOpening { wall_id, kind, offset_m, width_m, height_m, sill_m, hinge_at_end, swing_right } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({
+                    "op": "add-opening", "wall_id": wall_id, "kind": kind, "offset_m": offset_m,
+                    "width_m": width_m, "height_m": height_m, "sill_m": sill_m,
+                    "hinge_at_end": hinge_at_end, "swing_right": swing_right
+                });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("add-opening", Actor::Human, next);
+            }
+            Act::RemoveOpening { id } => {
+                let mut next = self.files.committed().clone();
+                plan_edit::delete_opening(&mut next, &id).map_err(|e| Refusal::Failed(e.to_string()))?;
+                self.set_selected(None);
+                self.files.history_mut().push("remove-opening", Actor::Human, next);
+            }
+            Act::AddFixture { kind, label, x, y, width_m, depth_m, rotation_deg } => {
+                let mut next = self.files.committed().clone();
+                let step = serde_json::json!({
+                    "op": "add-fixture", "kind": kind, "label": label, "x": x, "y": y,
+                    "width_m": width_m, "depth_m": depth_m, "rotation_deg": rotation_deg
+                });
+                ops::apply_step(&mut next, &step).map_err(Refusal::Wrong)?;
+                self.files.history_mut().push("add-fixture", Actor::Human, next);
+            }
+            Act::RemoveFixture { id } => {
+                let mut next = self.files.committed().clone();
+                plan_edit::delete_fixture(&mut next, &id).map_err(|e| Refusal::Failed(e.to_string()))?;
+                self.set_selected(None);
+                self.files.history_mut().push("remove-fixture", Actor::Human, next);
+            }
+            Act::AddDimension { x1, y1, x2, y2, offset_m } => {
+                let mut next = self.files.committed().clone();
+                plan_edit::add_dimension(&mut next, Vec2::new(x1, y1), Vec2::new(x2, y2), offset_m.unwrap_or(0.6))
+                    .map_err(|e| Refusal::Wrong(e.to_string()))?;
+                self.files.history_mut().push("add-dimension", Actor::Human, next);
+            }
+            Act::AddRoad { points, width_m } => {
+                let mut next = self.files.committed().clone();
+                let pts: Vec<Vec2> = points.into_iter().map(|[x, y]| Vec2::new(x, y)).collect();
+                plan_edit::add_road(&mut next, &pts, width_m.unwrap_or(4.0))
+                    .map_err(|e| Refusal::Wrong(e.to_string()))?;
+                self.files.history_mut().push("add-road", Actor::Human, next);
+            }
+            Act::Batch { ops: steps, preview } => {
+                let next = ops::run_atomic_batch(self.files.committed(), &steps).map_err(|e| Refusal::Wrong(format!("batch not applied: {e}")))?;
+                let changed = next != *self.files.committed();
+                let reply = apps::mcp_image::batch_reply(steps.len(), changed, preview, || {
+                    ops::render_preview_value(&next, &ops::PreviewArgs::default())
+                }).map_err(Refusal::Failed)?;
+                if changed {
+                    if let Some(b) = plan_edit::bounds(&next) {
+                        self.canvas.fit(b);
+                    }
+                    self.preview3d.fit_to_doc(&next);
+                    self.files.history_mut().push("batch", Actor::Human, next);
+                    self.checkpoint(window, cx);
+                }
+                return Ok(reply);
+            }
+            Act::ExportSvg => {
+                let bytes = svg::encode(self.files.committed()).map_err(|e| Refusal::Failed(format!("{e:#}")))?;
+                return Ok(serde_json::json!({ "svg": String::from_utf8_lossy(&bytes) }));
+            }
+            Act::ExportDxf => {
+                return Ok(serde_json::json!({ "dxf": creative::geom2d::export_floorplan_dxf(self.files.committed()) }));
             }
             Act::SelectRoom { index } => {
                 if let Some(room) = self.files.committed().rooms.get(index) {

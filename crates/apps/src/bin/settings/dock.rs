@@ -20,6 +20,7 @@ pub struct Chosen {
     shell_on: bool,
     shell_ready: bool,
     shell_busy: bool,
+    shortcuts: apps::shortcuts::ShortcutSnapshot,
 }
 
 /// One thing the dock does with windows and keys. Alone, so that what the dock itself keeps in the same file stays.
@@ -120,9 +121,10 @@ impl Settings {
                 let paths = shell_paths();
                 let ready = paths.is_some();
                 let on = supported && paths.as_ref().is_some_and(|(_, guard)| rf_win::shell_switch::is_on(guard));
-                (dock, does, missing, supported, ready, on)
+                let shortcuts = apps::shortcuts::load_snapshot();
+                (dock, does, missing, supported, ready, on, shortcuts)
             },
-            |this, (dock, does, missing, supported, ready, on), _| {
+            |this, (dock, does, missing, supported, ready, on, shortcuts), _| {
                 if !this.dock.writing {
                     this.dock.dock = dock;
                 }
@@ -133,6 +135,7 @@ impl Settings {
                 this.dock.shell_supported = supported;
                 this.dock.shell_ready = ready;
                 this.dock.shell_on = on;
+                this.dock.shortcuts = shortcuts;
             },
         );
     }
@@ -282,6 +285,31 @@ impl Settings {
             setting_group(t!("Shell nativo"), [row], cx).into_any_element()
         });
         let missing = self.dock.missing.then(|| Banner::new("dock-missing", t!("O dock não está instalado. O que você escolher aqui vale depois que ele for."), Tone::Neutral).into_any_element());
+        let shortcuts_group = (!self.dock.shortcuts.entries.is_empty()).then(|| {
+            use apps::shortcuts::ShortcutState;
+            let mut items: Vec<AnyElement> = Vec::new();
+            if !self.dock.shortcuts.conflicts.is_empty() {
+                let list = self.dock.shortcuts.conflicts.iter().map(|c| c.keys.as_str()).collect::<Vec<_>>().join(", ");
+                items.push(Banner::new("dock-shortcuts-conflict", tf!("Conflito de atalhos detectado: {list}"), Tone::Warning).into_any_element());
+            }
+            for e in &self.dock.shortcuts.entries {
+                let (label, tone) = match &e.state {
+                    ShortcutState::Active => (t!("Ativo").to_string(), Tone::Success),
+                    ShortcutState::DisabledBySetting => (t!("Desligado").to_string(), Tone::Neutral),
+                    ShortcutState::ShellModeOnly => (t!("Só no modo Shell").to_string(), Tone::Neutral),
+                    ShortcutState::ReplacedAppMissing => (t!("App ausente").to_string(), Tone::Warning),
+                    ShortcutState::Fallback(alt) => (tf!("Alternativa: {alt}"), Tone::Warning),
+                    ShortcutState::Conflict(_) => (t!("Conflito").to_string(), Tone::Danger),
+                };
+                let badge = Badge::new(label, tone);
+                items.push(
+                    SettingRow::new(apps::shortcuts::action_label(&e.id), badge)
+                        .about(format!("{} · {}", e.keys, e.owner))
+                        .into_any_element(),
+                );
+            }
+            setting_group(t!("Atalhos do sistema"), items, cx).into_any_element()
+        });
         missing.into_iter().chain([
             setting_group(t!("Modelos"), [models.into_any_element()], cx).into_any_element(),
             setting_group(t!("Forma e lugar"), [
@@ -301,9 +329,11 @@ impl Settings {
                 turn("dock-date", t!("Data"), d.date, true, |d, on| d.date = on).into_any_element(),
                 turn("dock-seconds", t!("Segundos no relógio"), d.seconds, flat, |d, on| d.seconds = on).when(!flat, |r| r.about(lying)).into_any_element(),
                 turn("dock-percent", t!("Porcentagem da bateria"), d.percent, flat, |d, on| d.percent = on).when(!flat, |r| r.about(lying)).into_any_element(),
+                turn("dock-all-monitors", t!("Mostrar em todos os monitores"), d.all_monitors, true, |d, on| d.all_monitors = on).into_any_element(),
+                turn("dock-apps-per-monitor", t!("Apps por monitor"), d.apps_per_monitor, d.all_monitors, |d, on| d.apps_per_monitor = on).into_any_element(),
             ], cx).into_any_element(),
             setting_group(t!("Janelas e teclas"), windows, cx).into_any_element(),
-        ]).chain(shell_group).collect()
+        ]).chain(shortcuts_group).chain(shell_group).collect()
     }
 }
 

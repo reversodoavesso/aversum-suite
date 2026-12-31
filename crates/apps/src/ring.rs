@@ -217,6 +217,18 @@ impl Book {
     }
 }
 
+/// Starts a timer immediately in the shared clock book so `keep()` (in the dock) rings it when due.
+pub fn start_timer(duration: Duration) -> io::Result<Timer> {
+    start_timer_in(&crate::data_dir(), duration, now())
+}
+
+fn start_timer_in(dir: &Path, duration: Duration, at: i64) -> io::Result<Timer> {
+    let total = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX).max(1_000);
+    let timer = Timer { total, ends: at.saturating_add(total), left: None };
+    Book::change_in(dir, |b| b.timer = Some(timer))?;
+    Ok(timer)
+}
+
 /// "Do not disturb", from any switch. A focus of the clock turns the same one: silence asked for by hand stays when the focus ends, and asking for the
 /// notices back ends the focus. Gives whether it is quiet now, by what Windows says.
 pub fn set_quiet(on: bool) -> bool {
@@ -429,5 +441,17 @@ mod tests {
             assert_eq!(from_args(&to_args(&ring)), Some(ring));
         }
         assert_eq!(from_args(&["--ring".into(), "alarm".into(), "25".into(), "0".into()]), None);
+    }
+
+    #[test]
+    fn start_timer_writes_a_due_timer_to_the_book() {
+        let dir = std::env::temp_dir().join(format!("ring-start-timer-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let timer = start_timer_in(&dir, Duration::from_secs(600), 10_000).unwrap();
+        assert_eq!(timer, Timer { total: 600_000, ends: 610_000, left: None });
+        let mut read = Book::read(&dir).unwrap();
+        assert!(read.take_due(609_999, &plain).is_empty());
+        assert_eq!(read.take_due(610_000, &plain), [Ring::Timer { total: 600_000 }]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

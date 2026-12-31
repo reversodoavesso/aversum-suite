@@ -18,6 +18,78 @@ use suite::prelude::*;
 
 acts! {
     OpenProject { path: String },
+    GetDoc,
+    RenderPreview {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        max_size: Option<u32>,
+        #[serde(default)]
+        region: Option<apps::mcp_image::CropRegion>,
+        #[serde(default)]
+        grid: Option<bool>,
+    },
+    SetCanvasSize { width: u32, height: u32 },
+    AddLayer {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    UpdateLayer {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        visible: Option<bool>,
+        #[serde(default)]
+        opacity: Option<f32>,
+    },
+    RemoveLayer {
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    PaintStroke {
+        #[serde(default)]
+        layer_index: Option<usize>,
+        color: String,
+        radius: f32,
+        #[serde(default)]
+        opacity: Option<f32>,
+        #[serde(default)]
+        eraser: Option<bool>,
+        points: Vec<Point2>,
+    },
+    DrawShape {
+        #[serde(default)]
+        layer_index: Option<usize>,
+        shape: String,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: String,
+        #[serde(default)]
+        stroke_width: Option<f32>,
+        #[serde(default)]
+        opacity: Option<f32>,
+        #[serde(default)]
+        filled: Option<bool>,
+    },
+    ImportImage { path: String },
+    SaveFile {
+        path: String,
+        #[serde(default)]
+        format: Option<String>,
+    },
+    Batch {
+        ops: Vec<serde_json::Value>,
+        #[serde(default)]
+        preview: Option<bool>,
+    },
     SetChannel { channel: String, asset_rel: String },
     SetGrade { exposure: f32, contrast: f32, saturation: f32, temperature: f32 },
     ResetGrade,
@@ -27,6 +99,8 @@ acts! {
     Redo,
 }
 
+#[path = "cromel/ops.rs"]
+mod ops;
 #[path = "cromel/paint.rs"]
 mod paint;
 #[path = "cromel/raster.rs"]
@@ -165,6 +239,7 @@ impl DocApp for CromelApp {
         Format::import("JPEG", "jpeg", raster::decode),
         Format::new("WebP", "webp", |d| raster::encode(d, image::ImageFormat::WebP), raster::decode),
         Format::new("BMP", "bmp", |d| raster::encode(d, image::ImageFormat::Bmp), raster::decode),
+        Format::import("PSD", "psd", raster::decode_psd),
     ];
 
     fn validate(doc: &Self::Doc) -> anyhow::Result<()> { validate_surface(doc) }
@@ -224,11 +299,22 @@ impl Part for CromelApp {
     const INFO: Info = Info::app("cromel", "Cromel Surface", IconName::Palette, Group::Apps, 1180., 760.)
         .commands(&[
             Command::reaches("open-project", "Opens a studio.json project folder", m!("Abre uma pasta de projeto studio.json.")).with(r#"{"path":"C:/games/demo"}"#),
+            Command::read("get-doc", "Returns canvas dimensions, paint layers, PBR channels and color grade").private(),
+            Command::read("render-preview", "Renders the composited canvas or PBR sphere as an in-memory PNG image").with(r#"{"mode":"canvas","max_size":768,"grid":false}"#).private(),
+            Command::change("set-canvas-size", "Sets canvas dimensions in pixels (16..=4096)").with(r#"{"width":512,"height":512}"#),
+            Command::change("add-layer", "Adds a new paint layer").with(r#"{"name":"Highlights"}"#),
+            Command::change("update-layer", "Updates a paint layer's name, visibility or opacity").with(r#"{"index":0,"visible":true,"opacity":0.8}"#),
+            Command::change("remove-layer", "Removes a paint layer by index or id (undoable)").with(r#"{"index":0}"#),
+            Command::change("paint-stroke", "Paints a brush or eraser stroke onto a layer").with(r##"{"color":"#22d3ee","radius":10.0,"opacity":1.0,"points":[{"x":32.0,"y":32.0},{"x":128.0,"y":64.0}]}"##),
+            Command::change("draw-shape", "Draws a filled or outlined rect, ellipse or line onto a paint layer").with(r##"{"shape":"rect","x":24.0,"y":24.0,"width":120.0,"height":80.0,"color":"#22d3ee","filled":true}"##),
+            Command::reaches("import-image", "Loads a raster image file (PNG/JPEG/WebP/BMP) as the base canvas", m!("Carrega uma imagem do disco.")).with(r#"{"path":"C:/images/texture.png"}"#),
+            Command::reaches("save-file", "Saves the composited canvas or document to disk", m!("Salva o arquivo no disco.")).with(r#"{"path":"C:/exports/surface.png","format":"png"}"#).private(),
+            Command::change("batch", "Atomically applies multiple paint/layer/grade ops in one undo step").with(r##"{"ops":[{"op":"add-layer","name":"Base"},{"op":"draw-shape","shape":"rect","x":0.0,"y":0.0,"width":256.0,"height":256.0,"color":"#1e293b","filled":true}],"preview":true}"##).private(),
             Command::change("set-channel", "Binds a PBR texture channel").with(r#"{"channel":"albedo","asset_rel":"raw/surfaces/brick.png"}"#),
             Command::change("set-grade", "Updates color grading parameters").with(r#"{"exposure":0.0,"contrast":1.1,"saturation":1.0,"temperature":0.0}"#),
             Command::change("reset-grade", "Resets color grading to neutral defaults"),
-            Command::read("export-lut", "Exports a 3D .cube LUT string").with(r#"{"size":17}"#),
-            Command::read("export", "Exports current material JSON for Gravora Engine"),
+            Command::read("export-lut", "Exports a 3D .cube LUT string").with(r#"{"size":17}"#).private(),
+            Command::read("export", "Exports current material JSON for Gravora Engine").private(),
             Command::change("undo", "Undoes the last edit"),
             Command::change("redo", "Redoes the last undone edit"),
         ])
@@ -263,10 +349,125 @@ impl Part for CromelApp {
 
     fn title(&self, _: &gpui::App) -> SharedString { self.files.title(Self::INFO.title()) }
 
+    fn background_read(&self, act: Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
+        let Act::RenderPreview { mode, max_size, region, grid } = act else { return None };
+        if !self.recovery.ready() { return None; }
+        let doc = self.files.committed().clone();
+        let args = ops::PreviewArgs { mode, max_size, region, grid };
+        Some(Box::new(move || ops::render_preview_value(&doc, &args).map_err(Refusal::Failed)))
+    }
+
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         if !self.recovery.ready() && !matches!(&act, Act::OpenProject { .. }) { return Err(Refusal::Failed(t!("Abrindo").into())); }
         match act {
             Act::OpenProject { path } => return self.restore(Some(path.into()), cx),
+            Act::GetDoc => return Ok(ops::doc_summary(self.files.committed(), self.active_layer)),
+            Act::RenderPreview { .. } => return Err(Refusal::Failed("preview requires a background request".into())),
+            Act::SetCanvasSize { width, height } => {
+                let mut next = self.files.committed().clone();
+                next.canvas_size = [width.clamp(16, 4096), height.clamp(16, 4096)];
+                self.files.history_mut().push("set-canvas-size", Actor::Human, next);
+            }
+            Act::AddLayer { name } => {
+                let mut next = self.files.committed().clone();
+                let (id, def_name) = ops::next_layer_id(&next.layers);
+                next.layers.push(SurfaceLayer {
+                    id: id.clone(),
+                    name: name.unwrap_or(def_name),
+                    visible: true,
+                    opacity: 1.0,
+                    strokes: Vec::new(),
+                });
+                let idx = next.layers.len() - 1;
+                self.active_layer = Some(idx);
+                self.files.history_mut().push("add-layer", Actor::Human, next);
+                self.checkpoint(window, cx);
+                return Ok(serde_json::json!({ "index": idx, "id": id }));
+            }
+            Act::UpdateLayer { index, id, name, visible, opacity } => {
+                let mut next = self.files.committed().clone();
+                let li = ops::resolve_layer(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                let l = &mut next.layers[li];
+                if let Some(n) = name { l.name = n; }
+                if let Some(v) = visible { l.visible = v; }
+                if let Some(o) = opacity { l.opacity = o.clamp(0.0, 1.0); }
+                self.active_layer = Some(li);
+                self.files.history_mut().push("update-layer", Actor::Human, next);
+            }
+            Act::RemoveLayer { index, id } => {
+                let mut next = self.files.committed().clone();
+                let li = ops::resolve_layer(&next, index, id.as_deref()).map_err(Refusal::Wrong)?;
+                next.layers.remove(li);
+                self.active_layer = (!next.layers.is_empty()).then(|| li.min(next.layers.len() - 1));
+                self.files.history_mut().push("remove-layer", Actor::Human, next);
+            }
+            Act::PaintStroke { layer_index, color, radius, opacity, eraser, points } => {
+                if points.is_empty() {
+                    return Err(Refusal::Wrong("points must not be empty".into()));
+                }
+                let mut next = self.files.committed().clone();
+                let li = ops::ensure_layer(&mut next, layer_index.or(self.active_layer));
+                next.layers[li].strokes.push(BrushStroke {
+                    color,
+                    radius: radius.clamp(0.5, 512.0),
+                    opacity: opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+                    eraser: eraser.unwrap_or(false),
+                    points,
+                });
+                self.active_layer = Some(li);
+                self.files.history_mut().push("paint-stroke", Actor::Human, next);
+            }
+            Act::DrawShape { layer_index, shape, x, y, width, height, color, stroke_width, opacity, filled } => {
+                let strokes = ops::build_shape_strokes(
+                    &shape,
+                    x,
+                    y,
+                    width,
+                    height,
+                    &color,
+                    stroke_width.unwrap_or(4.0),
+                    opacity.unwrap_or(1.0),
+                    filled.unwrap_or(true),
+                )
+                .map_err(Refusal::Wrong)?;
+                let mut next = self.files.committed().clone();
+                let li = ops::ensure_layer(&mut next, layer_index.or(self.active_layer));
+                next.layers[li].strokes.extend(strokes);
+                self.active_layer = Some(li);
+                self.files.history_mut().push("draw-shape", Actor::Human, next);
+            }
+            Act::ImportImage { path } => {
+                let bytes = std::fs::read(&path).map_err(|e| Refusal::Failed(e.to_string()))?;
+                let img = raster::read(&bytes).map_err(|e| Refusal::Failed(format!("{e:#}")))?;
+                let decoded = raster::decode(&bytes).map_err(|e| Refusal::Failed(format!("{e:#}")))?;
+                let mut next = self.files.committed().clone();
+                next.raster = decoded.raster;
+                next.canvas_size = [img.width().clamp(16, 4096), img.height().clamp(16, 4096)];
+                self.files.history_mut().push("import-image", Actor::Human, next);
+            }
+            Act::SaveFile { path, format } => {
+                let fmt = ops::save_surface_file(
+                    self.files.committed(),
+                    std::path::Path::new(&path),
+                    format.as_deref(),
+                )
+                .map_err(Refusal::Failed)?;
+                return Ok(serde_json::json!({ "saved": path, "format": fmt }));
+            }
+            Act::Batch { ops: steps, preview } => {
+                let (next, active) = ops::run_atomic_batch(self.files.committed(), self.active_layer, &steps)
+                    .map_err(|e| Refusal::Wrong(format!("batch not applied: {e}")))?;
+                let changed = next != *self.files.committed();
+                let reply = apps::mcp_image::batch_reply(steps.len(), changed, preview, || {
+                    ops::render_preview_value(&next, &ops::PreviewArgs::default())
+                }).map_err(Refusal::Failed)?;
+                if changed {
+                    self.active_layer = active;
+                    self.files.history_mut().push("batch", Actor::Human, next);
+                    self.checkpoint(window, cx);
+                }
+                return Ok(reply);
+            }
             Act::SetChannel { channel, asset_rel } => {
                 let mut next = self.files.committed().clone();
                 let val = if asset_rel.trim().is_empty() { None } else { Some(asset_rel) };

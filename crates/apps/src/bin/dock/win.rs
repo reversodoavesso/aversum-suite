@@ -42,6 +42,22 @@ pub fn screen() -> Option<Screen> {
     })
 }
 
+/// All connected monitors in reading order, primary first, with logical bounds and raw `MonitorInfo`.
+pub fn displays() -> Vec<rf_win::dock::monitors::Display> {
+    rf_win::dock::monitors::displays()
+}
+
+pub fn screen_of(info: &rf_win::dock::system::MonitorInfo) -> Screen {
+    let s = info.scale();
+    Screen {
+        left: info.rect.left as f32 / s,
+        top: info.rect.top as f32 / s,
+        width: info.rect.width() as f32 / s,
+        height: info.rect.height() as f32 / s,
+        scale: s,
+    }
+}
+
 /// A click must not take the keyboard from the app in front.
 pub fn never_activate(hwnd: isize) {
     let h = HWND(hwnd as _);

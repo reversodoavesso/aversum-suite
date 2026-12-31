@@ -63,6 +63,10 @@ fn main() {
             }
         }
         Some("--commands") => println!("{:#}", commands()),
+        Some("--commands-json") => {
+            let schemas: Vec<serde_json::Value> = ALL.iter().map(|e| e.info.schema()).collect();
+            println!("{}", serde_json::to_string_pretty(&schemas).unwrap_or_else(|_| "[]".into()));
+        }
         Some(id) => {
             let Some(part) = find(id) else {
                 eprintln!("no part is called {id}; see --list");

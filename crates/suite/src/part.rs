@@ -105,6 +105,27 @@ impl Info {
     pub fn command(&self, name: &str) -> Option<&'static Command> {
         self.commands.iter().find(|c| c.name == name)
     }
+
+    /// Emits a machine-readable JSON Schema covering the app and all declared commands.
+    pub fn schema(&self) -> Value {
+        let commands: Vec<Value> = self.commands.iter().map(Command::schema).collect();
+        serde_json::json!({
+            "id": self.id,
+            "title": self.title,
+            "built": self.built,
+            "closed": self.closed,
+            "commands": commands,
+        })
+    }
+
+    /// Validates a `--do` CLI call against this part's declared commands and risk rules.
+    pub fn check_cli_call(&self, call: &crate::act::CliCall) -> Result<&'static Command, Refusal> {
+        let cmd = self.command(&call.name).ok_or_else(|| Refusal::Unknown(call.name.clone()))?;
+        if self.closed || !cmd.allows(Caller::Program) {
+            return Err(Refusal::NeedsUser);
+        }
+        Ok(cmd)
+    }
 }
 
 /// What a part tells the window around it.
@@ -201,6 +222,12 @@ pub trait Part: Render + EventEmitter<Note> + Sized {
     /// What has to be read before [`Part::target`] and [`Part::act`] can answer a program. The program waits for it, and the interface does
     /// not. For what is asked, it is read again after the yes.
     fn prepare(&mut self, _act: &Self::Act, _cx: &mut Context<Self>) -> Option<Task<()>> {
+        None
+    }
+
+    /// Snapshot a read-only request for the background executor. Each job replies directly
+    /// to its own caller, even when several requests finish out of order.
+    fn background_read(&self, _act: Self::Act) -> Option<Box<dyn FnOnce() -> Outcome + Send>> {
         None
     }
 

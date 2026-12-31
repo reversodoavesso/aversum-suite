@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, Styled, StyledImage,
+    App, AppContext, Bounds, Context, ElementId, ExternalPaths, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, StyledImage,
     Window, div, img, px, rgba, size,
 };
 use kit::{
@@ -123,6 +123,81 @@ pub fn next_free_name(dir: &Path, base: &str, ext: &str) -> PathBuf {
     first
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves or copies a file or directory into `dest_dir` with collision-free naming.
+/// Refuses dropping a directory into itself or any of its descendants.
+pub fn transfer_entry(src: &Path, dest_dir: &Path, copy: bool) -> std::io::Result<PathBuf> {
+    if !src.exists() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "source does not exist"));
+    }
+    if !dest_dir.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "destination folder does not exist"));
+    }
+    if src.is_dir() {
+        let src_canon = src.canonicalize().unwrap_or_else(|_| src.to_path_buf());
+        let dst_canon = dest_dir.canonicalize().unwrap_or_else(|_| dest_dir.to_path_buf());
+        if dst_canon == src_canon || dst_canon.starts_with(&src_canon) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "cannot move or copy a folder into itself",
+            ));
+        }
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?
+        .to_string_lossy();
+    let target = if src.is_dir() {
+        next_free_name(dest_dir, &file_name, "")
+    } else if let Some((stem, ext)) = file_name.rsplit_once('.') {
+        next_free_name(dest_dir, stem, ext)
+    } else {
+        next_free_name(dest_dir, &file_name, "")
+    };
+    if !copy {
+        if src.parent() == Some(dest_dir) {
+            return Ok(src.to_path_buf());
+        }
+        if std::fs::rename(src, &target).is_ok() {
+            return Ok(target);
+        }
+    }
+    if src.is_dir() {
+        copy_dir_recursive(src, &target)?;
+        if !copy {
+            std::fs::remove_dir_all(src)?;
+        }
+    } else {
+        std::fs::copy(src, &target)?;
+        if !copy {
+            std::fs::remove_file(src)?;
+        }
+    }
+    Ok(target)
+}
+
+#[derive(Clone)]
+struct DragState {
+    entry: DesktopEntry,
+    origin: Point<Pixels>,
+    at: Point<Pixels>,
+    active: bool,
+    copy: bool,
+}
+
 fn load_backdrop(shell_mode: bool) -> BackdropData {
     let reg = Arc::new(SystemRegistry);
     let monitors: Vec<(String, CoreRect)> = rf_win::dock::monitors::displays()
@@ -234,6 +309,8 @@ pub struct DesktopView {
     selected: Option<PathBuf>,
     sort: SortBy,
     menu: Option<MenuState>,
+    drag: Option<DragState>,
+    drop_target: Option<PathBuf>,
     focus: FocusHandle,
 }
 
@@ -262,6 +339,8 @@ impl DesktopView {
             selected: None,
             sort: SortBy::Name,
             menu: None,
+            drag: None,
+            drop_target: None,
             focus,
         };
         this.refresh(cx);
@@ -450,8 +529,13 @@ impl Render for DesktopView {
 
         let tiles = self.entries.iter().enumerate().map(|(i, entry)| {
             let selected = self.selected.as_ref() == Some(&entry.path);
+            let is_drop_target = entry.is_dir
+                && self.drag.as_ref().is_some_and(|d| d.active && d.entry.path != entry.path)
+                && self.drop_target.as_ref() == Some(&entry.path);
             let click_entry = entry.clone();
             let menu_entry = entry.clone();
+            let hover_path = entry.is_dir.then(|| entry.path.clone());
+            let leave_path = entry.is_dir.then(|| entry.path.clone());
             let path = entry.path.clone();
             let label: SharedString = entry.label.clone().into();
             v_flex()
@@ -464,7 +548,21 @@ impl Render for DesktopView {
                 .justify_center()
                 .rounded(radius::MEDIUM)
                 .when(selected, |d| d.bg(tile_bg_selected).border_1().border_color(p.border))
+                .when(is_drop_target, |d| d.bg(p.accent.opacity(0.22)).border_2().border_color(p.accent))
                 .hover(|s| s.bg(tile_bg_hover))
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    if let Some(dir) = &hover_path {
+                        if *over {
+                            if this.drag.as_ref().is_some_and(|d| d.active) {
+                                this.drop_target = Some(dir.clone());
+                                cx.notify();
+                            }
+                        } else if this.drop_target.as_ref() == leave_path.as_ref() {
+                            this.drop_target = None;
+                            cx.notify();
+                        }
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -472,7 +570,17 @@ impl Render for DesktopView {
                         this.menu = None;
                         this.selected = Some(path.clone());
                         if e.click_count >= 2 {
+                            this.drag = None;
+                            this.drop_target = None;
                             open_entry(click_entry.clone(), cx);
+                        } else {
+                            this.drag = Some(DragState {
+                                entry: click_entry.clone(),
+                                origin: e.position,
+                                at: e.position,
+                                active: false,
+                                copy: e.modifiers.control,
+                            });
                         }
                         cx.notify();
                     }),
@@ -536,6 +644,8 @@ impl Render for DesktopView {
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 match e.keystroke.key.as_str() {
                     "escape" => {
+                        this.drag = None;
+                        this.drop_target = None;
                         this.menu = None;
                         this.selected = None;
                         cx.notify();
@@ -550,6 +660,54 @@ impl Render for DesktopView {
                     "f5" => this.refresh(cx),
                     _ => {}
                 }
+            }))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                let Some(d) = this.drag.as_mut() else { return };
+                let dx = f32::from(e.position.x - d.origin.x);
+                let dy = f32::from(e.position.y - d.origin.y);
+                d.at = e.position;
+                d.copy = e.modifiers.control;
+                if !d.active && (dx * dx + dy * dy).sqrt() >= 6.0 {
+                    d.active = true;
+                }
+                if d.active {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let drag = this.drag.take();
+                    let target = this.drop_target.take();
+                    if let (Some(d), Some(dest_dir)) = (drag, target)
+                        && d.active
+                        && d.entry.path != dest_dir
+                    {
+                        let src = d.entry.path;
+                        let copy = d.copy;
+                        let task = cx.background_spawn(async move { transfer_entry(&src, &dest_dir, copy) });
+                        cx.spawn(async move |this, cx| {
+                            let _ = task.await;
+                            let _ = this.update(cx, |this: &mut DesktopView, cx| this.refresh(cx));
+                        })
+                        .detach();
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let Some(dest_dir) = this.user_dir.clone() else { return };
+                let items: Vec<PathBuf> = paths.paths().to_vec();
+                let task = cx.background_spawn(async move {
+                    for src in items {
+                        let _ = transfer_entry(&src, &dest_dir, true);
+                    }
+                });
+                cx.spawn(async move |this, cx| {
+                    task.await;
+                    let _ = this.update(cx, |this: &mut DesktopView, cx| this.refresh(cx));
+                })
+                .detach();
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -575,6 +733,21 @@ impl Render for DesktopView {
             // Subtle neutral wash so glass icon tiles and labels stay legible over bright or dark wallpapers.
             .child(div().absolute().inset_0().bg(rgba(0x00000024)))
             .child(ScrollArea::new("desktop-scroll", grid))
+            .children(self.drag.as_ref().filter(|d| d.active).map(|d| {
+                let action = if d.copy { t!("Copiar") } else { t!("Mover") };
+                div()
+                    .absolute()
+                    .left(d.at.x + px(14.))
+                    .top(d.at.y + px(14.))
+                    .px(space::SM)
+                    .py(space::XS)
+                    .rounded(radius::MEDIUM)
+                    .bg(p.window)
+                    .border_1()
+                    .border_color(p.accent)
+                    .text_color(p.text)
+                    .child(typography::CAPTION.apply(div()).child(format!("{action}: {}", d.entry.label)))
+            }))
             .children(self.menu.as_ref().map(|m| self.render_menu(m, cx)))
     }
 }
@@ -643,5 +816,40 @@ mod tests {
         std::fs::write(&doc, b"").unwrap();
         assert_eq!(next_free_name(&dir, "Novo documento", "txt"), dir.join("Novo documento (2).txt"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transfer_entry_moves_copies_renames_and_refuses_self_drop() {
+        let root = std::env::temp_dir().join(format!("dock-dnd-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("Sub");
+        let nested = folder.join("Inner");
+        std::fs::create_dir_all(&nested).unwrap();
+        let file = root.join("note.txt");
+        std::fs::write(&file, b"aversum").unwrap();
+
+        // Copy with collision rename
+        let copied1 = transfer_entry(&file, &folder, true).unwrap();
+        assert_eq!(copied1, folder.join("note.txt"));
+        assert!(file.exists());
+        let copied2 = transfer_entry(&file, &folder, true).unwrap();
+        assert_eq!(copied2, folder.join("note (2).txt"));
+
+        // Move removes source
+        let moved = transfer_entry(&file, &nested, false).unwrap();
+        assert_eq!(moved, nested.join("note.txt"));
+        assert!(!file.exists());
+
+        // Recursive directory copy
+        let other = root.join("Dest");
+        std::fs::create_dir_all(&other).unwrap();
+        let dir_copy = transfer_entry(&folder, &other, true).unwrap();
+        assert!(dir_copy.join("Inner").join("note.txt").exists());
+
+        // Refuse moving/copying a folder into itself or descendant
+        assert!(transfer_entry(&folder, &folder, false).is_err());
+        assert!(transfer_entry(&folder, &nested, true).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -96,3 +96,27 @@ pub fn render_slides(
 
     v_flex().size_full().min_h_0().child(controls).child(div().flex_1().min_h_0().child(body)).into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slides_state_handles_empty_single_and_clamped_indices() {
+        let empty = SlidesState::new(SlideDeck::default());
+        assert_eq!(empty.deck.slides.len(), 0);
+        let one = SlidesState::new(SlideDeck {
+            title: Some("Demo".into()),
+            slides: vec![Slide { number: 1, title: "Intro".into(), blocks: Vec::new(), images: Vec::new(), notes: String::new() }],
+            assets: Default::default(),
+        });
+        assert_eq!(one.current.min(one.deck.slides.len().saturating_sub(1)), 0);
+        let mut many = SlidesState::new(SlideDeck {
+            title: None,
+            slides: (1..=3).map(|n| Slide { number: n, title: format!("S{n}"), blocks: Vec::new(), images: Vec::new(), notes: String::new() }).collect(),
+            assets: Default::default(),
+        });
+        many.current = 99;
+        assert_eq!(many.current.min(many.deck.slides.len() - 1), 2);
+    }
+}

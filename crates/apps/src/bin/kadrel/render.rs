@@ -170,6 +170,52 @@ pub fn encode_gif(doc: &MotionDoc, project_root: Option<&Path>) -> Result<Vec<u8
     Ok(out)
 }
 
+/// Renders sequence frames at `doc.fps` (capped at 300 frames) and encodes an H.264 MP4 via `system::film`.
+pub fn encode_mp4(doc: &MotionDoc, project_root: Option<&Path>) -> Result<Vec<u8>> {
+    anyhow::ensure!(
+        !doc.clips.is_empty() || !doc.captions.is_empty(),
+        "{}",
+        t!("Arquivo vazio.")
+    );
+    let max_caption_ms = doc.captions.iter().map(|c| c.end_ms).max().unwrap_or(0);
+    let total_ms = doc.duration_ms().max(max_caption_ms).max(100);
+    let fps = f64::from(doc.fps.clamp(1.0, 30.0));
+    let frame_count = (((total_ms as f64 / 1000.0) * fps).ceil() as usize).clamp(1, 300);
+    let w = PREVIEW_WIDTH & !1;
+    let h = PREVIEW_HEIGHT & !1;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "kadrel-export-{}-{}.mp4",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let result = (|| -> Result<Vec<u8>> {
+        let film = system::film::Film::new(&tmp, w, h, fps, false)?;
+        for i in 0..frame_count {
+            let t_ms = if frame_count > 1 {
+                total_ms.saturating_mul(i as u64) / (frame_count as u64 - 1)
+            } else {
+                0
+            };
+            let sample_ms = t_ms.min(total_ms.saturating_sub(1));
+            let img = render_frame(doc, project_root, sample_ms, w, h)?;
+            let mut bgra = img.into_raw();
+            for px in bgra.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            film.picture(&bgra, w, i as f64 / fps)?;
+        }
+        film.finish()?;
+        let bytes = std::fs::read(&tmp)?;
+        Ok(bytes)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
 /// Renders a single frame at `time_ms` and encodes it as PNG bytes.
 pub fn encode_frame_png(
     doc: &MotionDoc,
@@ -533,5 +579,30 @@ mod tests {
         // Verify PNG frame export succeeds and has PNG magic bytes.
         let png = encode_frame_png(&doc, None, 300).expect("png encoding should succeed");
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn mp4_export_writes_valid_iso_bmff_header() {
+        let mut doc = MotionDoc {
+            name: "Mp4Test".into(),
+            fps: 10.0,
+            ..Default::default()
+        };
+        doc.clips.push(MotionClip {
+            id: "clip-1".into(),
+            track: "camera".into(),
+            start_ms: 0,
+            duration_ms: 400,
+            asset_id: None,
+            label: "Intro".into(),
+            opacity: 1.0,
+            trim_in_ms: 0,
+            keyframes: Vec::new(),
+        });
+        let bytes = encode_mp4(&doc, None).expect("mp4 encoding should succeed");
+        assert!(bytes.len() > 1024, "expected non-trivial mp4 size, got {}", bytes.len());
+        assert_eq!(&bytes[4..8], b"ftyp", "expected ISO BMFF ftyp box header");
+        assert!(encode_mp4(&MotionDoc::default(), None).is_err());
     }
 }

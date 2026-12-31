@@ -8,6 +8,11 @@ pub mod dock;
 pub mod fonts;
 pub mod seal;
 
+/// Window pixel capture for agents. Not implemented on Linux yet.
+pub mod window_capture;
+/// MP4 encoder stub on Linux.
+pub mod film;
+
 fn quiet(program: &str, args: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

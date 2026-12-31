@@ -107,6 +107,10 @@ pub struct Dock {
     pub seconds: bool,
     /// The charge of the battery in numbers.
     pub percent: bool,
+    /// Show a dock bar on every connected monitor.
+    pub all_monitors: bool,
+    /// On multi-monitor setups, show unpinned/running apps only on their own monitor's dock.
+    pub apps_per_monitor: bool,
 }
 
 /// A choice this version does not know is the usual one: the rest of the file still counts.
@@ -118,7 +122,7 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             form: Form::Float, edge: Edge::Bottom, show: Show::Dodge, start: false, size: 100, gap: 9, grow: Grow::Off, names: false, search: Search::Icon,
-            date: true, seconds: false, percent: false,
+            date: true, seconds: false, percent: false, all_monitors: false, apps_per_monitor: false,
         }
     }
 }
@@ -173,7 +177,7 @@ pub struct Model {
 
 const BASE: Dock = Dock {
     form: Form::Float, edge: Edge::Bottom, show: Show::Dodge, start: false, size: 100, gap: 9, grow: Grow::Off, names: false, search: Search::Icon,
-    date: true, seconds: false, percent: false,
+    date: true, seconds: false, percent: false, all_monitors: false, apps_per_monitor: false,
 };
 
 pub const MODELS: [Model; 6] = [

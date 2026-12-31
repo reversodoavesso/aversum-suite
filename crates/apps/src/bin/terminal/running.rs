@@ -4,9 +4,41 @@ use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path};
 
 use rf_win::{switcher::source::exe_of, tasks::processes::{self, Process}};
 
+/// Parses one Linux `/proc/<pid>/stat` line into `(pid, name, ppid, starttime)`.
+#[cfg(any(unix, test))]
+pub fn parse_proc_stat(line: &str) -> Option<(u32, String, u32, i64)> {
+    let open = line.find('(')?;
+    let close = line.rfind(')')?;
+    let pid: u32 = line[..open].trim().parse().ok()?;
+    let name = line[open + 1..close].to_owned();
+    let rest: Vec<&str> = line[close + 1..].split_whitespace().collect();
+    // Fields after `(comm)`: 0=state, 1=ppid, ..., 19=starttime
+    let ppid: u32 = rest.get(1)?.parse().ok()?;
+    let started: i64 = rest.get(19)?.parse().ok()?;
+    Some((pid, name, ppid, started))
+}
+
 /// The names of the programs under `shells`, each once. Reads the system: call it away from the interface.
+#[cfg(windows)]
 pub fn under(shells: &[u32]) -> Vec<String> {
     below(shells, &processes::read(), |pid| exe_of(pid).is_some_and(|exe| has_windows(&exe)))
+}
+
+#[cfg(unix)]
+pub fn under(shells: &[u32]) -> Vec<String> {
+    let mut all = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/proc") else { return Vec::new() };
+    for entry in rd.flatten() {
+        let Some(name) = entry.file_name().to_str() else { continue };
+        if !name.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        if let Some((pid, comm, parent, started)) = parse_proc_stat(&stat) {
+            all.push(Process { pid, parent, started, name: comm, busy: 0, memory: 0, moved: 0, threads: 1, handles: 1, session: 0 });
+        }
+    }
+    below(shells, &all, |_| false)
 }
 
 /// `apart` tells the programs with windows of their own, which stay open without the terminal.
@@ -86,5 +118,11 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(found.iter().any(|n| n.eq_ignore_ascii_case("ping.exe")), "{found:?}");
+    }
+
+    #[test]
+    fn parses_linux_proc_stat_with_spaces_in_comm() {
+        let stat = "4210 (my worker) S 100 100 100 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 987654 0 0";
+        assert_eq!(parse_proc_stat(stat), Some((4210, "my worker".into(), 100, 987654)));
     }
 }

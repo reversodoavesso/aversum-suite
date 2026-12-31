@@ -6,9 +6,9 @@ use gpui::{
     RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, img, px,
 };
 use kit::{
-    ContextMenu, Icon, IconName, InputEvent, InputState, ListRow, MenuItem, Palette, divider, empty_state, h_flex, key_hint, search_field,
-    text_field,
-    tokens::{icon, space},
+    Badge, Button, ContextMenu, Icon, IconName, InputEvent, InputState, ListRow, MenuItem, Palette, Segmented, Tone,
+    divider, empty_state, h_flex, key_hint, search_field, text_field,
+    tokens::{icon, radius, space, typography},
     v_flex,
 };
 use rf_win::{
@@ -17,16 +17,18 @@ use rf_win::{
         model::IconSource,
         power::{self, Action},
         startapps,
+        startpins::{self, PinFile},
     },
+    nameindex,
     runcmd, settingscat,
 };
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -40,6 +42,7 @@ const SETTINGS: usize = 5;
 const PAGES: usize = 3;
 const ICON: f32 = 24.;
 const PAUSE: Duration = Duration::from_millis(140);
+const MAX_TIMER_SECS: u64 = 24 * 60 * 60;
 
 struct Known {
     app: Installed,
@@ -61,6 +64,11 @@ struct Catalog {
     icons: HashMap<String, Option<Arc<RenderImage>>>,
     /// How often each app was started from here.
     used: HashMap<String, u32>,
+    /// Start grid pinned apps and folders (`start-pins.json`).
+    start_pins: PinFile,
+    /// Background non-elevated whole-disk filename indexes (one per fixed drive).
+    name_indexes: Arc<RwLock<Vec<nameindex::Index>>>,
+    index_started: bool,
     loaded: bool,
 }
 
@@ -69,18 +77,91 @@ impl Global for Catalog {}
 /// Under this name is kept how often each app was started.
 const USED: &str = "launcher";
 
+fn start_pins_file() -> PathBuf {
+    apps::data_dir().join(startpins::FILE)
+}
+
+fn load_start_pins(installed: &[Installed]) -> PinFile {
+    let path = start_pins_file();
+    let mut pins = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| PinFile::parse(&s))
+        .unwrap_or_default();
+    if !pins.seeded && !installed.is_empty() {
+        let taskbar = rf_win::dock::pins::read_pins();
+        pins.pins = startpins::seed(&taskbar, installed);
+        pins.seeded = true;
+        save_start_pins(&pins);
+    }
+    pins
+}
+
+fn save_start_pins(pins: &PinFile) {
+    if let Err(e) = apps::write_whole(&start_pins_file(), &pins.to_json()) {
+        eprintln!("start pins were not saved: {e}");
+    }
+}
+
+fn cache_path_for_drive(letter: char) -> PathBuf {
+    apps::data_dir().join(format!("nameindex-{}.bin", letter.to_ascii_uppercase()))
+}
+
+/// Non-elevated background loader/builder for whole-disk filename indexes.
+fn start_name_index(store: Arc<RwLock<Vec<nameindex::Index>>>) {
+    let _ = std::thread::Builder::new().name("launcher-index".into()).spawn(move || {
+        let cancel = AtomicBool::new(false);
+        let drives: Vec<_> = rf_win::drives::list_drives()
+            .into_iter()
+            .filter(|d| !d.external && !rf_win::drives::is_removable(&d.root))
+            .collect();
+        let mut built = Vec::new();
+        for drive in drives {
+            let cache = cache_path_for_drive(drive.letter);
+            let idx = match nameindex::Index::load(&cache) {
+                Ok(mut loaded) => {
+                    if loaded.catch_up(&cancel).is_ok() {
+                        let _ = loaded.save(&cache);
+                    }
+                    loaded
+                }
+                Err(_) => {
+                    let fresh = nameindex::Index::build(&drive.root, &cancel);
+                    let _ = fresh.save(&cache);
+                    fresh
+                }
+            };
+            built.push(idx);
+        }
+        if let Ok(mut guard) = store.write() {
+            *guard = built;
+        }
+    });
+}
+
 /// Read the installed apps in the background. Called at the start and at each opening.
 pub fn load(cx: &mut App) {
     if !cx.has_global::<Catalog>() {
         cx.set_global(Catalog { used: suite::kept(USED), ..Default::default() });
     }
+    if !crate::apart() && !cx.global::<Catalog>().index_started {
+        let store = cx.global::<Catalog>().name_indexes.clone();
+        cx.global_mut::<Catalog>().index_started = true;
+        start_name_index(store);
+    }
     cx.spawn(async move |cx| {
-        let list = cx.background_spawn(async { rf_win::apps::list() }).await;
+        let (list, pins) = cx
+            .background_spawn(async {
+                let list = rf_win::apps::list();
+                let pins = list.as_ref().ok().map(|apps| load_start_pins(apps)).unwrap_or_default();
+                (list, pins)
+            })
+            .await;
         cx.update(|cx| {
             let catalog = cx.global_mut::<Catalog>();
             match list {
                 Ok(list) => {
                     catalog.apps = Arc::new(list.into_iter().map(|app| Known { folded: apps::fold(&app.name), app }).collect());
+                    catalog.start_pins = pins;
                     catalog.loaded = true;
                 }
                 Err(e) => eprintln!("apps were not listed: {e:#}"),
@@ -90,6 +171,145 @@ pub fn load(cx: &mut App) {
     .detach();
     // Windows' own list of its settings takes seconds to read the first time, on a thread of its own. Asked for now, it is there later.
     settingscat::get_or_start(&apps::data_dir());
+}
+
+/// A tile in the Start grid: either a single pinned app or a folder grouping several pinned apps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartTile {
+    App { name: String, id: String },
+    Folder { name: String, apps: Vec<(String, String)> },
+}
+
+/// Groups resolved `startpins::PinFile` entries into standalone app tiles and folder tiles.
+pub fn group_start_pins(pins: &PinFile, installed: &[Installed]) -> Vec<StartTile> {
+    let mut out = Vec::new();
+    let mut folder_slots: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, pin) in pins.resolve(installed) {
+        let app = &installed[idx];
+        match pin.folder.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(folder_name) => {
+                if let Some(&slot) = folder_slots.get(folder_name) {
+                    if let Some(StartTile::Folder { apps, .. }) = out.get_mut(slot) {
+                        apps.push((app.name.clone(), app.id.clone()));
+                    }
+                } else {
+                    let slot = out.len();
+                    folder_slots.insert(folder_name.to_string(), slot);
+                    out.push(StartTile::Folder {
+                        name: folder_name.to_string(),
+                        apps: vec![(app.name.clone(), app.id.clone())],
+                    });
+                }
+            }
+            None => out.push(StartTile::App { name: app.name.clone(), id: app.id.clone() }),
+        }
+    }
+    out
+}
+
+/// Parses natural launcher timer queries such as `timer 10`, `timer 90s`, `timer 1h 30m`,
+/// `timer 1:30`, `temporizador 5m`. Rejects 0s and durations > 24h.
+pub fn parse_timer(query: &str) -> Option<Duration> {
+    let trimmed = query.trim();
+    let folded = apps::fold(trimmed);
+    let rest = folded
+        .strip_prefix("temporizador ")
+        .or_else(|| folded.strip_prefix("timer "))
+        .or_else(|| folded.strip_prefix("alarme "))?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    // `mm:ss` or `hh:mm:ss`
+    if rest.contains(':') && !rest.contains(' ') {
+        let parts: Result<Vec<u64>, _> = rest.split(':').map(|p| p.parse::<u64>()).collect();
+        let parts = parts.ok()?;
+        let secs = match parts.as_slice() {
+            [m, s] if *s < 60 => m.checked_mul(60)?.checked_add(*s)?,
+            [h, m, s] if *m < 60 && *s < 60 => h.checked_mul(3600)?.checked_add(m.checked_mul(60)?)?.checked_add(*s)?,
+            _ => return None,
+        };
+        return (secs > 0 && secs <= MAX_TIMER_SECS).then(|| Duration::from_secs(secs));
+    }
+    // Plain number means minutes (`timer 10` -> 10m).
+    if let Ok(minutes) = rest.parse::<u64>() {
+        let secs = minutes.checked_mul(60)?;
+        return (secs > 0 && secs <= MAX_TIMER_SECS).then(|| Duration::from_secs(secs));
+    }
+    // Unit tokens: `1h 30m`, `2m30s`, `90s`, `15min`, `2h`.
+    let mut total: u64 = 0;
+    let mut saw_any = false;
+    let chars: Vec<char> = rest.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        let val: u64 = chars[start..i].iter().collect::<String>().parse().ok()?;
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let ustart = i;
+        while i < chars.len() && chars[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let unit: String = chars[ustart..i].iter().collect();
+        let mul = match unit.as_str() {
+            "" | "m" | "min" | "mins" | "minuto" | "minutos" | "minute" | "minutes" => 60,
+            "s" | "sec" | "secs" | "seg" | "segundo" | "segundos" | "second" | "seconds" => 1,
+            "h" | "hr" | "hrs" | "hora" | "horas" | "hour" | "hours" => 3600,
+            _ => return None,
+        };
+        total = total.checked_add(val.checked_mul(mul)?)?;
+        saw_any = true;
+    }
+    (saw_any && total > 0 && total <= MAX_TIMER_SECS).then(|| Duration::from_secs(total))
+}
+
+fn format_timer_duration(d: Duration) -> String {
+    let total = d.as_secs();
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    let mut parts = Vec::new();
+    if h > 0 {
+        parts.push(format!("{h} h"));
+    }
+    if m > 0 {
+        parts.push(format!("{m} min"));
+    }
+    if s > 0 {
+        parts.push(format!("{s} s"));
+    }
+    parts.join(" ")
+}
+
+/// Searches pre-built `nameindex::Index` instances first without touching the disk or requesting elevation.
+fn search_indexes(indexes: &[nameindex::Index], query: &str, max: usize, stop: &AtomicBool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for idx in indexes {
+        if stop.load(Ordering::Relaxed) || out.len() >= max {
+            break;
+        }
+        if let Some(hits) = idx.search(query, None, false, max * 8) {
+            for p in hits {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+                if out.len() >= max * 2 {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Best match first, then the most used, then by name. Returns places in `apps`, each with how well it matches.
@@ -189,6 +409,8 @@ enum Entry {
     Web(String),
     /// The answer to a sum, copied when chosen.
     Sum(String),
+    /// A countdown timer started in the shared clock book (`apps::ring`).
+    Timer(Duration),
 }
 
 pub struct Launcher {
@@ -204,6 +426,10 @@ pub struct Launcher {
     ours: bool,
     /// Set to open the menu of the chosen result.
     menu: Rc<Cell<bool>>,
+    /// 0 = Pinned Start grid, 1 = All apps / search list. Only shown when the search field is empty.
+    view_tab: usize,
+    /// Currently open Start folder name when browsing inside a grouped folder tile.
+    open_folder: Option<String>,
     chosen: usize,
     scroll: ScrollHandle,
     search: Option<(Task<()>, Arc<AtomicBool>)>,
@@ -245,7 +471,8 @@ impl Launcher {
         load(cx);
         let mut this = Self {
             field, entries: Vec::new(), files: Vec::new(), run: None, command: None, asking: None,
-            hibernate: power::hibernate_offered(), ours: crate::our_settings().is_some(), menu: Rc::default(), chosen: 0, scroll: ScrollHandle::new(), search: None,
+            hibernate: power::hibernate_offered(), ours: crate::our_settings().is_some(), menu: Rc::default(),
+            view_tab: 0, open_folder: None, chosen: 0, scroll: ScrollHandle::new(), search: None,
             _subs: [typed, listed],
         };
         this.fill(cx);
@@ -294,6 +521,9 @@ impl Launcher {
         if let Some(answer) = apps::calc::quick(&query) {
             self.entries.insert(0, Entry::Sum(answer));
         }
+        if let Some(duration) = parse_timer(&query) {
+            self.entries.insert(0, Entry::Timer(duration));
+        }
         if !query.trim().is_empty() {
             self.entries.push(Entry::Web(query.trim().to_string()));
         }
@@ -334,7 +564,7 @@ impl Launcher {
         cx.global_mut::<Catalog>().icons.insert(id, icon);
     }
 
-    /// Ask Windows' own index, once the user stops typing.
+    /// Search whole-disk `nameindex` caches first, falling back to Windows Search once the user stops typing.
     fn look_for_files(&mut self, cx: &mut Context<Self>) {
         if let Some((_, stop)) = self.search.take() {
             stop.store(true, Ordering::Relaxed);
@@ -343,16 +573,29 @@ impl Launcher {
         let Some(home) = dirs::home_dir().filter(|_| query.chars().count() >= 3) else { return };
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let indexes = cx.global::<Catalog>().name_indexes.clone();
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             let files = cx
                 .background_spawn(async move {
                     let mut files = Vec::new();
-                    // Fails when the index is off. Apps and the web are still there.
-                    let _ = rf_win::wsearch::search(&home, &query, FILES * 12, &|| stopped.load(Ordering::Relaxed), &mut |hits| {
-                        files.extend(hits.into_iter().map(|h| h.path));
-                    });
-                    files.retain(|p: &PathBuf| p.strip_prefix(&home).is_ok_and(is_the_users));
+                    if let Ok(guard) = indexes.read() && !guard.is_empty() {
+                        files = search_indexes(&guard, &query, FILES, &stopped);
+                    }
+                    if files.len() < FILES && !stopped.load(Ordering::Relaxed) {
+                        // Fails when Windows' index is off. Apps, nameindex and the web are still there.
+                        let mut ws = Vec::new();
+                        let _ = rf_win::wsearch::search(&home, &query, FILES * 12, &|| stopped.load(Ordering::Relaxed), &mut |hits| {
+                            ws.extend(hits.into_iter().map(|h| h.path));
+                        });
+                        ws.retain(|p: &PathBuf| p.strip_prefix(&home).is_ok_and(is_the_users));
+                        for p in ws {
+                            if !files.contains(&p) {
+                                files.push(p);
+                            }
+                        }
+                    }
+                    files.sort_by_key(|p| !p.strip_prefix(&home).is_ok_and(is_the_users));
                     files.truncate(FILES);
                     files
                 })
@@ -432,8 +675,49 @@ impl Launcher {
                 Ok(())
             }),
             Entry::Sum(answer) => cx.write_to_clipboard(ClipboardItem::new_string(answer)),
+            Entry::Timer(duration) => in_background(cx, move || {
+                apps::ring::start_timer(duration)?;
+                Ok(())
+            }),
             Entry::Web(query) => cx.open_url(&search_url(&query)),
         }
+        close_panel(cx);
+    }
+
+    fn toggle_start_pin(&mut self, app: Installed, cx: &mut Context<Self>) {
+        let pins = {
+            let cat = cx.global_mut::<Catalog>();
+            if cat.start_pins.is_pinned(&app.id) {
+                cat.start_pins.unpin(&app.id);
+            } else {
+                cat.start_pins.pin(&app);
+            }
+            cat.start_pins.clone()
+        };
+        cx.background_spawn(async move { save_start_pins(&pins) }).detach();
+        cx.notify();
+    }
+
+    fn set_pin_folder(&mut self, id: String, folder: Option<String>, cx: &mut Context<Self>) {
+        let pins = {
+            let cat = cx.global_mut::<Catalog>();
+            if let Some(pin) = cat.start_pins.pins.iter_mut().find(|p| startpins::same_id(&p.id, &id)) {
+                pin.folder = folder;
+            }
+            cat.start_pins.clone()
+        };
+        cx.background_spawn(async move { save_start_pins(&pins) }).detach();
+        cx.notify();
+    }
+
+    fn start_app_by_id(&mut self, name: String, id: String, cx: &mut Context<Self>) {
+        let catalog = cx.global_mut::<Catalog>();
+        *catalog.used.entry(id.clone()).or_default() += 1;
+        let used = catalog.used.clone();
+        in_background(cx, move || {
+            suite::keep(USED, &used);
+            rf_win::apps::launch(&Installed { name, id })
+        });
         close_panel(cx);
     }
 
@@ -470,6 +754,12 @@ impl Launcher {
                         bar.update(cx, |bar, cx| bar.pin_app(app.clone(), !pinned, cx));
                     }));
                 }
+                let start_pinned = cx.global::<Catalog>().start_pins.is_pinned(&id);
+                let start_app = app.clone();
+                let (s_label, s_icon) = if start_pinned { (t!("Desafixar do Início"), IconName::PinOff) } else { (t!("Fixar no Início"), IconName::LayoutGrid) };
+                items.push(MenuItem::new(s_label).icon(s_icon).on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_start_pin(start_app.clone(), cx);
+                })));
                 // An app of the store has an id like family!app, and no file to show.
                 if !id.contains('!') {
                     items.push(reveal(Box::new(move || startapps::location(&app))));
@@ -599,6 +889,10 @@ impl Render for Launcher {
                         ListRow::new(i, text(path.file_name())).subtitle(text(path.parent().map(|d| d.as_os_str()))).leading(glyph(IconName::File))
                     }
                     Entry::Sum(answer) => ListRow::new(i, answer.clone()).subtitle(t!("Copiar o resultado")).leading(glyph(IconName::Calculator)),
+                    Entry::Timer(duration) => {
+                        let long = format_timer_duration(*duration);
+                        ListRow::new(i, tf!("Iniciar temporizador de {long}")).subtitle(t!("Toca mesmo com o Relógio fechado")).leading(glyph(IconName::Timer))
+                    }
                     Entry::Web(query) => ListRow::new(i, tf!("Buscar \u{201c}{query}\u{201d} na web")).leading(glyph(IconName::Globe)),
                 };
                 let row = row.selected(i == self.chosen).on_click(cx.listener(move |this, _, _, cx| this.start(i, false, cx)));
@@ -611,6 +905,173 @@ impl Render for Launcher {
                 }
             })
             .collect();
+        let query_empty = self.field.read(cx).value().trim().is_empty();
+        let installed: Vec<Installed> = cx.global::<Catalog>().apps.iter().map(|k| k.app.clone()).collect();
+        let tiles = if query_empty && self.view_tab == 0 {
+            group_start_pins(&cx.global::<Catalog>().start_pins, &installed)
+        } else {
+            Vec::new()
+        };
+        let show_grid = query_empty && self.view_tab == 0 && (!tiles.is_empty() || self.open_folder.is_some());
+        let missing_grid_icons: Vec<String> = if show_grid {
+            let cat = cx.global::<Catalog>();
+            tiles
+                .iter()
+                .flat_map(|tile| match tile {
+                    StartTile::App { id, .. } => vec![id.clone()],
+                    StartTile::Folder { apps, .. } => apps.iter().map(|(_, id)| id.clone()).collect(),
+                })
+                .filter(|id| !cat.icons.contains_key(id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !missing_grid_icons.is_empty() {
+            self.load_icons(missing_grid_icons, cx);
+        }
+
+        let grid_body = show_grid.then(|| {
+            let all_icons: HashMap<_, _> = cx.global::<Catalog>().icons.clone();
+            if let Some(folder_name) = self.open_folder.clone() {
+                let apps_in_folder = tiles
+                    .iter()
+                    .find_map(|t| match t {
+                        StartTile::Folder { name, apps } if name == &folder_name => Some(apps.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let header = h_flex()
+                    .px(space::MD)
+                    .pb(space::XS)
+                    .gap(space::SM)
+                    .child(Button::new("folder-back", t!("Voltar")).compact().icon(IconName::ChevronLeft).on_click(cx.listener(|this, _, _, cx| {
+                        this.open_folder = None;
+                        cx.notify();
+                    })))
+                    .child(typography::BODY.apply(div()).child(folder_name));
+                let cards = apps_in_folder.into_iter().enumerate().map(|(i, (name, id))| {
+                    let pic = all_icons.get(&id).cloned().flatten();
+                    let (cn, ci) = (name.clone(), id.clone());
+                    let rid = id.clone();
+                    let tile = v_flex()
+                        .id(("folder-app", i))
+                        .w(px(108.))
+                        .h(px(86.))
+                        .p(space::SM)
+                        .gap(space::XS)
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::MEDIUM)
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_app_by_id(cn.clone(), ci.clone(), cx)))
+                        .child(match pic {
+                            Some(picture) => img(picture).size(px(28.)).into_any_element(),
+                            None => Icon::new(IconName::AppWindow).size(px(28.)).text_color(p.text_muted).into_any_element(),
+                        })
+                        .child(typography::CAPTION.apply(div()).max_w_full().truncate().text_center().child(name));
+                    ContextMenu::new(
+                        ("folder-app-menu", i),
+                        t!("O que fazer com ele"),
+                        tile,
+                        vec![MenuItem::new(t!("Remover da pasta")).icon(IconName::X).on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_pin_folder(rid.clone(), None, cx);
+                        }))],
+                    )
+                    .into_any_element()
+                });
+                return v_flex()
+                    .id("folder-grid")
+                    .flex_1()
+                    .min_h_0()
+                    .child(header)
+                    .child(div().id("folder-cards").flex_1().min_h_0().flex().flex_wrap().content_start().px(space::MD).gap(space::SM).overflow_y_scroll().children(cards))
+                    .into_any_element();
+            }
+
+            let cards = tiles.into_iter().enumerate().map(|(i, tile)| match tile {
+                StartTile::App { name, id } => {
+                    let pic = all_icons.get(&id).cloned().flatten();
+                    let (cn, ci) = (name.clone(), id.clone());
+                    let unpin_app = Installed { name: name.clone(), id: id.clone() };
+                    let card = v_flex()
+                        .id(("pin-tile", i))
+                        .w(px(108.))
+                        .h(px(86.))
+                        .p(space::SM)
+                        .gap(space::XS)
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::MEDIUM)
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_app_by_id(cn.clone(), ci.clone(), cx)))
+                        .child(match pic {
+                            Some(picture) => img(picture).size(px(28.)).into_any_element(),
+                            None => Icon::new(IconName::AppWindow).size(px(28.)).text_color(p.text_muted).into_any_element(),
+                        })
+                        .child(typography::CAPTION.apply(div()).max_w_full().truncate().text_center().child(name));
+                    ContextMenu::new(
+                        ("pin-tile-menu", i),
+                        t!("O que fazer com ele"),
+                        card,
+                        vec![MenuItem::new(t!("Desafixar do Início")).icon(IconName::PinOff).on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_start_pin(unpin_app.clone(), cx);
+                        }))],
+                    )
+                    .into_any_element()
+                }
+                StartTile::Folder { name, apps } => {
+                    let open_name = name.clone();
+                    v_flex()
+                        .id(("pin-folder", i))
+                        .w(px(108.))
+                        .h(px(86.))
+                        .p(space::SM)
+                        .gap(space::XS)
+                        .items_center()
+                        .justify_center()
+                        .rounded(radius::MEDIUM)
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.border)
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_folder = Some(open_name.clone());
+                            cx.notify();
+                        }))
+                        .child(h_flex().gap(space::XXS).child(Icon::new(IconName::Folder).size(px(24.)).text_color(p.text_muted)).child(Badge::new(apps.len().to_string(), Tone::Neutral)))
+                        .child(typography::CAPTION.apply(div()).max_w_full().truncate().text_center().child(name))
+                        .into_any_element()
+                }
+            });
+            div()
+                .id("start-grid")
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_wrap()
+                .content_start()
+                .px(space::MD)
+                .pb(space::SM)
+                .gap(space::SM)
+                .overflow_y_scroll()
+                .children(cards)
+                .into_any_element()
+        });
+
+        let this = cx.entity();
+        let tabs_bar = query_empty.then(|| {
+            div().px(space::MD).pb(space::XS).child(
+                Segmented::new("launcher-tab", [t!("Fixados"), t!("Todos os apps")], self.view_tab)
+                    .on_select(move |i: usize, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.view_tab = i;
+                            this.open_folder = None;
+                            cx.notify();
+                        });
+                    }),
+            )
+        });
+
         let loaded = cx.global::<Catalog>().loaded;
         v_flex()
             .size_full()
@@ -623,7 +1084,10 @@ impl Render for Launcher {
                 }
             })
             .child(div().p(space::MD).child(search_field(&self.field, t!("Limpar"), cx)))
-            .child(if rows.is_empty() {
+            .children(tabs_bar)
+            .child(if let Some(grid) = grid_body {
+                grid
+            } else if rows.is_empty() {
                 let (title, next) = if loaded { (t!("Nenhum app encontrado"), t!("Digite para buscar arquivos e na web")) } else { (t!("Lendo os apps"), t!("Leva só um instante")) };
                 div().flex_1().child(empty_state(IconName::Search, title, next, cx)).into_any_element()
             } else {
@@ -717,5 +1181,63 @@ mod tests {
     #[test]
     fn a_search_cannot_add_to_the_address() {
         assert_eq!(search_url("a&b=ç"), "https://www.google.com/search?q=a%26b%3D%C3%A7");
+    }
+
+    #[test]
+    fn parse_timer_handles_pt_en_and_rejects_invalid() {
+        assert_eq!(parse_timer("timer 10"), Some(Duration::from_secs(600)));
+        assert_eq!(parse_timer("timer 90s"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_timer("timer 1h 30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_timer("timer 2m30s"), Some(Duration::from_secs(150)));
+        assert_eq!(parse_timer("timer 1:30"), Some(Duration::from_secs(90)));
+        assert_eq!(parse_timer("temporizador 5m"), Some(Duration::from_secs(300)));
+        assert_eq!(parse_timer("timer 0"), None);
+        assert_eq!(parse_timer("timer 25h"), None);
+        assert_eq!(parse_timer("cronometro 10"), None);
+        assert_eq!(parse_timer("timer abc"), None);
+    }
+
+    #[test]
+    fn group_start_pins_merges_folders_and_skips_missing_apps() {
+        let installed = vec![
+            Installed { name: "Calc".into(), id: "calc".into() },
+            Installed { name: "Notes".into(), id: "notes".into() },
+            Installed { name: "Draw".into(), id: "draw".into() },
+        ];
+        let pins = PinFile {
+            version: 1,
+            seeded: true,
+            pins: vec![
+                startpins::Pin { id: "calc".into(), name: "Calc".into(), folder: None },
+                startpins::Pin { id: "notes".into(), name: "Notes".into(), folder: Some("Criação".into()) },
+                startpins::Pin { id: "draw".into(), name: "Draw".into(), folder: Some("Criação".into()) },
+                startpins::Pin { id: "gone".into(), name: "Gone".into(), folder: Some("Criação".into()) },
+            ],
+        };
+        let grouped = group_start_pins(&pins, &installed);
+        assert_eq!(
+            grouped,
+            vec![
+                StartTile::App { name: "Calc".into(), id: "calc".into() },
+                StartTile::Folder {
+                    name: "Criação".into(),
+                    apps: vec![("Notes".into(), "notes".into()), ("Draw".into(), "draw".into())],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn nameindex_searches_temp_tree_without_elevation() {
+        let dir = std::env::temp_dir().join(format!("launcher-nameindex-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        let target = dir.join("docs").join("contrato-aversum-2026.txt");
+        std::fs::write(&target, b"hello").unwrap();
+        let cancel = AtomicBool::new(false);
+        let idx = nameindex::Index::build(&dir, &cancel);
+        let hits = search_indexes(&[idx], "contrato-aversum", 8, &cancel);
+        assert_eq!(hits, vec![target]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

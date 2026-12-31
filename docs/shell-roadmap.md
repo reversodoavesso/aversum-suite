@@ -1,8 +1,7 @@
 # Shell roadmap
 
-Everything the suite needs to take the place of the Windows desktop environment, what already exists, and the order for the
-rest. A proposal: the order and the decisions below are not approved yet. States were read from the code on 2026-12-25; the parts
-were not run for this document.
+See the [suite roadmap](roadmap.md) for cross-app work. Source review through v0.2.6 (`b7c28fe`) plus local changes on 2026-12-30.
+The order below is proposed. Done indicates an implementation. Live checks (multi-monitor reconnect, mixed DPI, VM recovery) are tracked separately.
 
 ## What "replace" means
 
@@ -12,7 +11,7 @@ Windows stays underneath: kernel, drivers, services, window manager, sign-in.
 These stay with Windows for good. No program may replace them safely, or there is nothing to gain:
 
 * Sign-in screen, Windows Hello, Ctrl+Alt+Del and the elevation prompt (secure desktop).
-* Windows Update, Windows Security, BitLocker, the firewall and the driver installer. We show their state and open them.
+* Windows Update, Windows Security, BitLocker, the firewall engine and the driver installer. Admin can manage firewall profiles and rules.
 * The print dialog, the credential dialog and the pickers that packaged apps show.
 * Screen reader, magnifier, on-screen keyboard, handwriting and speech. We must work with them and start them.
 * Microsoft Store. Apps are installed through winget where possible.
@@ -22,6 +21,7 @@ These stay with Windows for good. No program may replace them safely, or there i
 | State | Meaning |
 |---|---|
 | Done | In the suite, on the kit |
+| Partly | Some of the requested behavior is available |
 | Port | Works in the inherited shell (`crates/rf-app`), switched off in the suite. The interface moves to the kit |
 | Base | The part that talks to Windows exists in `crates/rf-win` or another crate. The interface is missing |
 | New | Nothing exists |
@@ -31,7 +31,7 @@ subsystem of its own.
 
 ## The scaffold
 
-Every row below that is not Done has a skeleton in `crates/parts`, on the kit and `crates/suite`. `cargo run -p parts` lists them,
+The 16 prototypes include some features already shipped. They have skeletons in `crates/parts`, on the kit and `crates/suite`. `cargo run -p parts` lists them,
 `cargo run -p parts -- clips` opens one, and `--list` prints each with its rows and what it will stand on. A skeleton has its window,
 its actions with their risk, and its texts. It reads from Windows where `rf-win` already can; what is missing says so on screen, and
 no data is made up. None is installed.
@@ -53,10 +53,10 @@ These decisions shape every later phase, so they come first.
 
 | # | Part | State | Size | Work |
 |---|---|---|---|---|
-| 0.1 | One dock, not two | New | M | There are two: `crates/apps/src/bin/dock` (the suite's) and `crates/rf-app/src/dock` (inherited, complete, off). **Recommended:** keep the suite's and move features over one at a time. No new features in the inherited one |
+| 0.1 | One dock, not two | Done | M | `crates/apps/src/bin/dock` is the sole active dock. Zero new features added to the inherited `crates/rf-app/src/dock` (kept off) |
 | 0.2 | The suite's dock as shell host | Done | L | `rf-shellguard` defaults to `%APPDATA%\Aversum` and launches `Aversum Dock.exe --shell`, which wires `shellhost` (`workarea`, `shellhook`, `minimized`, `appcmd`), signals `ready`, and keeps the fallback to Explorer |
 | 0.3 | Panels that share a frame | Done | S | `toggle_panel` shows one panel at a time; `hint::quiet` makes a window that is only looked at, for names, the volume and what plays |
-| 0.4 | One list of shortcuts | Base | M | Owned by the dock, with conflicts shown, on top of `winkey` |
+| 0.4 | One list of shortcuts | Done | M | `apps::shortcuts` snapshot (`shortcuts-status.json`), runtime conflict/fallback tracking in `dock/keys.rs` & `dock/bar.rs`, and badges in `settings/dock.rs` |
 | 0.5 | A test machine | New | S | A virtual machine with a snapshot. The shell is never switched on the development PC by a test |
 
 Done when: the suite's dock starts under the guard in the virtual machine, is killed, and comes back; after repeated crashes
@@ -71,7 +71,7 @@ After this phase Windows' taskbar can stay hidden all day, with Explorer still r
 | 1.1 | Dock: pins, running apps, clock, status | Taskbar | Done | `apps/src/bin/dock` | |
 | 1.2 | Launcher: apps, settings, power, commands, files, web | Start, search | Done | `launcher.rs` | |
 | 1.3 | Quick settings, Wi-Fi, appearance | Quick settings | Done | `quick.rs`, `wifi.rs`, `look.rs` | |
-| 1.4 | Timer in the launcher (sums and commands are there) | Search, Run | Base | `launcher.rs` | S |
+| 1.4 | Timer in the launcher (sums and commands are there) | Search, Run | Done | `apps::ring::start_timer` + PT-BR/EN `parse_timer` (up to 24 h) in `launcher.rs` | S |
 | 1.5 | Tray icons with overflow | Notification area | Done | `dock/tray.rs` on `trayhost`: Windows keeps its own icons too, and the dock can leave them alone. A test dock shows made-up ones | |
 | 1.5a | Styles of the dock: floating, full-width bar, islands, any edge, size, names, when it shows | Taskbar | Done | `apps::dock` holds the choice and the plan of what stands where; `dock/edge.rs` places it; page Dock of the settings | A place is kept free of maximised windows only at the bottom and at the right |
 | 1.6 | Notification centre, do not disturb | Notifications | Done | `notices.rs` on `toasts`. The banners stay Windows': only there can a notice be answered. Ours come with the shell of our own (0.2) | |
@@ -79,13 +79,13 @@ After this phase Windows' taskbar can stay hidden all day, with Explorer still r
 | 1.8 | Sound output, input and volume per app | Volume mixer | Done | `dock/sound.rs`, behind the arrow beside the volume | |
 | 1.9 | Bluetooth panel, with pairing | Bluetooth flyout | Done | `apps/src/bluetooth_list.rs`, in the dock and in the settings, on `sysstatus/bluetooth`, `btaudio` and `pairing` | |
 | 1.10 | Calendar and agenda on the clock | Calendar flyout | Done | `dock/notices.rs`. What is planned is `apps/src/plan.rs`, `words.rs` and `ics.rs` | |
-| 1.11 | Clipboard history | Win+V | Port | `cliphist` | M |
-| 1.12 | Jump lists, badges (live previews and attention are there, and `Tile` shows a count) | Taskbar buttons | Partly | `jumplists`, `dock/badges`; previews: `dock/peek.rs` on `dock/preview` and the switcher's pictures | M |
-| 1.13 | A dock on every monitor | Taskbar on all displays | Port | `dock/monitors`. Ours knows the main monitor only | M |
-| 1.14 | Auto-hide, and out of the way of full-screen apps | Taskbar settings | Port | `dock/fullscreen` | M |
-| 1.15 | Keyboard layout, microphone and camera in use, safe removal | Tray system icons | Port | `inputlang`, `sysstatus/inuse`, `device_eject` | S |
-| 1.16 | Pinned apps, folders and all apps | Start's grid | Port | `dock/startpins` | M |
-| 1.17 | File search over whole disks as you type | Windows Search | Port | `nameindex`, `usn`; `mft` for a faster first read, with administrator rights and optional. Windows' index stays the default | M |
+| 1.11 | Clipboard history | Win+V | Done | `dock/clips.rs` | M |
+| 1.12 | Jump lists, badges (live previews and attention are there, and `Tile` shows a count) | Taskbar buttons | Done | `dock/menu.rs` (`jumplists::read`), `dock/tray.rs` (`badges::set_enabled`), `dock/bar.rs` overlay badges; previews: `dock/peek.rs` | M |
+| 1.13 | A dock on every monitor | Taskbar on all displays | Done | `all_monitors` & `apps_per_monitor` in `apps::dock::Dock`, `settings/dock.rs`, `dock/win.rs`, `dock/bar.rs` (`monitors::reconcile`), `dock/main.rs` | M |
+| 1.14 | Auto-hide, and out of the way of full-screen apps | Taskbar settings | Done | `dock/bar.rs` handles Hide, Dodge and full-screen windows | M |
+| 1.15 | Keyboard layout, microphone and camera in use, safe removal | Tray system icons | Done | `dock/inputs.rs` (`inputlang`, `sysstatus::inuse`, `device_eject`) + 2 s polled status button in `dock/bar.rs` | S |
+| 1.16 | Pinned apps, folders and all apps | Start's grid | Done | `dock/launcher.rs` on `dock/startpins` (`start-pins.json`, `Fixados`/`Todos os apps` toggle, folders, context menus) | M |
+| 1.17 | File search over whole disks as you type | Windows Search | Done | `dock/launcher.rs` background non-elevated `nameindex` per fixed drive (`nameindex-<LETTER>.bin`), queried before `wsearch` | M |
 
 Done when: a week of use without opening Windows' taskbar, Start, quick settings or notification centre.
 
@@ -98,10 +98,10 @@ Done when: a week of use without opening Windows' taskbar, Start, quick settings
 | 2.3 | Window switcher | Alt+Tab | Done | `switcher.rs` in the dock, on `rf_win::switcher` | |
 | 2.4 | Snapping by drag and by Win+arrows, for the usual window mode | Snap Assist | Done | `snapper.rs`, `apps/src/snap.rs`. It does not yet offer the other windows for the free half | |
 | 2.5 | Overview of all windows | Win+Tab | Done | `switcher.rs`, opened to stay | |
-| 2.6 | Virtual desktops | Win+Ctrl+D and arrows | New | Windows documents only "is it on this desktop" and "move it". The rest changes between versions | L |
-| 2.7 | Screenshot with marking up | Snipping Tool | Port | `snip`; marking up from hypersnip | M |
-| 2.8 | Screen recording with sound | Snipping Tool, Game Bar | New | See "Code from other projects" | M |
-| 2.9 | Emoji and symbols | Win+. | Port | `rf-app/src/emoji_panel` | S |
+| 2.6 | Virtual desktops | Win+Ctrl+D and arrows | Done | `apps::desktops` (`hidden-desktops.json` recovery) + `dock/desktops.rs` (`ShowWindowAsync`) + `dock/switcher.rs` overview bar (dock-managed groups) | L |
+| 2.7 | Screenshot with marking up | Snipping Tool | Done | `capture/main.rs` integrates `apps::marks` annotation (pencil, marker, arrow, box, hide, undo/redo/clear, `flatten_marks`), scrolled stitching (`capture/stitch.rs`), and Drawing handoff | M |
+| 2.8 | Screen recording with sound | Snipping Tool, Game Bar | Done | `capture/record.rs` mixes system and microphone audio | M |
+| 2.9 | Emoji and symbols | Win+. | Done | `dock/emoji.rs` | S |
 | 2.10 | Displays: duplicate, extend, one only | Win+P | Done | `dock/displays.rs` on `SetDisplayConfig` and `winkey` `Combo::Displays` | |
 | 2.11 | Command menu | Win+X | Done | `dock/commands.rs` on `winkey` `Combo::SystemMenu`; opens our tools, `admin` pages and `settings` shortcuts | |
 
@@ -139,7 +139,7 @@ running a whole app elevated.
 | 3.8 | Accessibility: text size, contrast, less motion, start Windows' tools | Accessibility settings | Done | Contrast stays with Windows | |
 
 Classic Control Panel (`*.cpl`) parity in `settings`, `resmon`/`services.msc` expansion in `tasks`, and small absorptions into `fonts`,
-`planner`, `dock`, and `suitefiles` are planned in [windows-utilities-roadmap.md](windows-utilities-roadmap.md).
+`planner`, `dock`, and `suitefiles` are documented in [windows-utilities-roadmap.md](windows-utilities-roadmap.md).
 
 Done when: a month of use where Windows' Settings opens only for the areas that stay with Windows.
 
@@ -157,7 +157,7 @@ Done when: a month of use where Windows' Settings opens only for the areas that 
 | 4.8 | Image editing: rotate, crop, adjust | Photos, editing | Done | `apps/src/bin/viewer/edit.rs`. Marking up is 2.7 | |
 | 4.9 | Text editor: tabs, encodings, find and replace, large files | Notepad | Done | `apps/src/bin/editor`. Over 2 MB it opens to read | |
 | 4.10 | Video and music player | Media Player | Done | `apps/src/bin/player`: `rf-player`, and Windows' own player for films past 1080p at 60 frames and kinds ours does not read. Subtitles from `.srt` and `.vtt` beside the film | |
-| 4.11 | PDF reader: search, print, fill in | Edge | Done | `apps/src/bin/pdf`: Windows' engine draws, `apps::pdf_text` reads, and its letters are read from the picture when a page is one. Forms are filled in in the browser | |
+| 4.11 | Documentos: PDF, Markdown, Office, notebooks and more | Edge | Done | `apps/src/bin/pdf` and `crates/docs`. For PDF, Windows' engine draws, `apps::pdf_text` reads, and its letters are read from the picture when a page is one. Forms are filled in in the browser | |
 | 4.12 | Calculator with history and units | Calculator | Done | `calculator.rs`, on `apps::calc` | |
 | 4.13 | Clock: alarms, timer, stopwatch, focus | Clock | Done | `apps/src/bin/clock` on `apps::ring`, which the dock keeps too: alarms ring with the clock closed. They do not wake a sleeping PC | |
 | 4.14 | Calendar and tasks | Calendar, To Do | Done | `apps/src/bin/planner.rs`. Signing in to Google or Microsoft: not done, their `.ics` addresses are followed | |
@@ -167,7 +167,7 @@ Done when: a month of use where Windows' Settings opens only for the areas that 
 | 4.18 | Fonts: preview, install, remove | Fonts folder | Done | `apps/src/bin/fonts.rs`, `rf-win/src/fonts.rs` | |
 | 4.19 | Send to nearby devices | Nearby sharing | Done | `apps/src/bin/nearby.rs` on `rf-nearby`. It works while its window is open | |
 | 4.20 | Downloads and torrents | | Done | `apps/src/bin/downloads`: searches many sources at once, by definitions the user brings or by Torznab (`seek.rs`, `find.rs`, `sources.rs`); files from the web on `ureq`, large ones over four connections; a folder for each category (`sort.rs`); the user's own files shared without being changed (`share.rs`); torrents on `librqbit`, with a tree of files to choose from, a map of the pieces, the player on a film that is still coming, and notices. It goes on with its window closed. `setup.exe on` offers it for `.torrent` and magnet links | |
-| 4.21 | Installer: choose programs, replace Windows' own one by one, remove them | Installed apps | Done | `apps/src/bin/setup`. Removing is off by default, per user, without an administrator, with its risk told, and noted in `removed.json` before it is done; what was only inside the app is lost. `Devolver` registers the package again when Windows still keeps it, else opens its page in the Store. Explorer, Edge with WebView2, the Store, Settings and Security are not offered. Not signed. On a PC with the suite it is the window of its programs, which also brings new versions: `docs/updates.md` | |
+| 4.21 | Installer: choose programs, replace Windows' own one by one, remove them | Installed apps | Done | `apps/src/bin/setup`. Removing is off by default, per user, without an administrator, with its risk told, and noted in `removed.json` before it is done; what was only inside the app is lost. `Devolver` registers the package again when Windows still keeps it, else opens its page in the Store. Explorer, Edge with WebView2, the Store, Settings and Security are not offered. Release manifests are signed separately from Windows executable signing. On a PC with the suite it is the window of its programs, which also brings new versions: `docs/updates.md` | |
 
 Mail, chat, office and maps are not part of a desktop environment. Any app or web page serves.
 
@@ -180,7 +180,7 @@ Opt-in, and only after phases 1 and 2 have been used daily for weeks. The facts 
 
 | # | Part | State | Base | Size |
 |---|---|---|---|---|
-| 5.1 | Desktop: wallpaper, icons, menu, drag and drop | Done | `dock/desktop.rs` on `rf-win/src/desktop` (`HWND_BOTTOM`, wallpaper, icon grid, sorting, context menu, `--desktop-preview`) | |
+| 5.1 | Desktop: wallpaper, icons, menu, drag and drop | Done | `dock/desktop.rs` on `rf-win/src/desktop` (`transfer_entry` move/copy/rename, internal drag & drop with `Ctrl`/`Esc`, `ExternalPaths` drop, `HWND_BOTTOM`, wallpaper, icon grid, sorting, context menu, `--desktop-preview`) | |
 | 5.2 | Tray without Explorer's window behind it | Done | `dock/tray.rs` standalone `trayhost` (`standalone: true` in `--shell` mode, safe Explorer fallback in Beside mode) | |
 | 5.3 | Startup programs at sign-in | Done | `dock/startup.rs` on `rf-win/src/startup` (once per logon, skips `Aversum Dock` and `suitefiles-shellguard`) | |
 | 5.4 | Work area, minimized windows, media keys | Done | `dock/shell.rs` on `rf-win/src/shellhost` (`workarea`, `minimized`, `shellhook`, `appcmd`, `ready`) | |
@@ -222,16 +222,16 @@ Used rarely and able to do damage. Windows' own can be opened from the launcher,
 
 | Tool | Stands in for | State / scope |
 |---|---|---|
-| Disks | Disk Management, Optimize Drives | Done (read only); planned: TRIM (`dfrgui`), drive letters, removable format, BitLocker & Storage Spaces status |
-| Devices | Device Manager | Done (read, turn on and off) |
-| Events | Event Viewer, Reliability Monitor | Done (read only, with filters); planned: reliability timeline (`perfmon /rel`) |
-| Registry | Registry Editor | Done (read and search; writing keeps a copy to undo) |
-| Scheduled tasks | Task Scheduler | Done (read, turn on and off) |
-| System & Environment | `sysdm.cpl`, `msinfo32`, `msconfig` | Planned: `PATH` & env vars, PC rename, pagefile, boot config, restore points, system report |
-| Network & Firewall | `Firewall.cpl`, `WF.msc`, `fsmgmt.msc`, `hosts` | Planned: firewall rules, safe `hosts` editor, SMB shares, routes & DNS |
-| Credentials | Credential Manager | Planned: generic and network credentials |
-| Certificates | `certmgr.msc`, `certlm.msc` | Planned: store inspection, expiry, import/remove |
-| Users & Groups | `lusrmgr.msc` | Planned: local accounts and groups |
+| Disks | Disk Management, Optimize Drives | Disk information and TRIM. Proposed extensions include drive letters, removable formatting and BitLocker/Storage Spaces status |
+| Devices | Device Manager | Device list, details and enable/disable |
+| Events | Event Viewer, Reliability Monitor | Filters and reliability timeline |
+| Registry | Registry Editor | Read, search, write and undo |
+| Scheduled tasks | Task Scheduler | List, enable and run |
+| System & Environment | System Properties, System Information | PATH editor and system report. PC rename, pagefile, boot configuration and restore points remain proposals |
+| Network & Firewall | Windows Firewall, hosts | Profiles, rules and hosts editor. SMB shares, routes and broader DNS administration remain proposals |
+| Credentials | Credential Manager | Generic and network credential management |
+| Certificates | Certificate Manager | Store inspection, expiry and certificate operations |
+| Users & Groups | Local Users and Groups | Local accounts and groups |
 | Remote help and remote desktop | Quick Assist, Remote Desktop | Leave to Windows |
 
 Full breakdown and delivery order: [windows-utilities-roadmap.md](windows-utilities-roadmap.md).
@@ -244,15 +244,14 @@ Full breakdown and delivery order: [windows-utilities-roadmap.md](windows-utilit
 * Every change to Windows is written down before it is made, and `setup off` takes it back.
 * Windows' tools are never blocked or redirected for the whole machine. Ours are offered beside them.
 
-## Shortest path
+## Proposed order
 
-1. 0.1 and 0.3, then 1.4 to 1.6 and 1.11: launcher, tray, notifications, clipboard.
-2. 0.4, 2.2 and 2.3: Windows key and Alt+Tab.
-3. The rest of phase 1, then 2.4 and 2.7.
-4. 3.1 and 3.3 with sound, network and personalisation.
-5. What is left of 5.5 early: it is contained, and it can be tested beside Explorer with `engine_guard::with_no_shell`.
-6. Phase 4 in between: the apps depend on little else and can be made in any order, 4.9, 4.10 and 4.12 first.
-7. 0.2, the rest of phase 5, then what is left of 3 and 4.
+Implemented through 2026-12-30: dock/shortcut consolidation (`0.1`, `0.4`), launcher additions (`1.4`, `1.16`, `1.17`), jump lists/badges/multi-monitor/inputs (`1.12`, `1.13`, `1.15`), dock-managed virtual desktops (`2.6`), desktop drag & drop (`5.1`), and integrated Capture annotation/stitching (`2.7`).
+
+Remaining order (requires a disposable Windows VM and real multi-monitor hardware):
+
+1. Prepare the disposable VM (`0.5`), verify crash/Explorer recovery (`0.2`, `5.11`), and record live results for `5.5` through `5.9` (including the `ms-settings:` URI inventory in [design/shell-gaps.md](design/shell-gaps.md)).
+2. Complete live multi-monitor reconnect, mixed-DPI, sticky-header scrolling capture, and unprivileged whole-disk search validation on real hardware.
 
 ## Code from other projects
 

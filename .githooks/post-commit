@@ -1,0 +1,6 @@
+#!/bin/sh
+# Best effort on Windows. Keep the commit independent of cache maintenance.
+if command -v powershell.exe >/dev/null 2>&1 && test -f scripts/clean-incremental.ps1; then
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/clean-incremental.ps1 -Apply -Limit 50 </dev/null >/dev/null 2>&1 &
+fi
+exit 0

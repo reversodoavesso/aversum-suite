@@ -6,6 +6,12 @@ one PC on 2026-12-25; the state of the apps, sections 3 and 6, on 2026-12-26.
 
 The four levels of section 3, the checks of section 6 and the choices of section 8 were approved on 2026-12-26.
 
+## Current work
+
+The [suite roadmap](roadmap.md) tracks the renderer experiment (steps 7–9), agent tooling and release checks. The [Creative checkpoint](creative-status.md) describes local MCP changes awaiting validation. Sections 1 and 2 retain the original design context.
+
+On 2026-12-30, shortcut metadata (`Command::shortcut`), CLI execution parsing (`parse_cli_do` / `--do`), and machine-readable JSON schemas (`Command::schema`, `Info::schema`, `--commands-json`) were added in `crates/suite` and `crates/parts` (`suite` 20 passed, `parts` 4 passed, `parts --commands-json` exited 0 with 20,843 bytes of valid JSON).
+
 ## 1. Where we are
 
 A new app today means touching these by hand:
@@ -30,7 +36,7 @@ written on, the build failed for both reasons.
 |---|---|---|
 | `crates/kit` | Look and controls | Built |
 | `crates/suite` | What every app does besides its look: start, one instance, settings, commands, agent door, tests | Actions, risk, questions, background work, one instance, window and its place, settings. Agent door for `Read` and `Change`. Every app runs on it, the dock and the file manager as a `Desk`. The lock screen stays out |
-| `crates/parts` | The apps and panels still to be built, as skeletons on the two above | 47 skeletons |
+| `crates/parts` | The apps and panels still to be built, as skeletons on the two above | 16 prototypes, including shipped counterparts |
 | `crates/apps/src/bin/agent.rs` | One MCP server for the whole suite. It is a program like the others, so that it is installed with them | Built |
 | `crates/xtask` | `new-app`, `doctor`, `check` | Built |
 
@@ -72,7 +78,7 @@ is their test.
 The keys of every window are the same, and `suite` presses them: Ctrl+W closes, F11 fills the screen, Ctrl+F goes to the field that
 `Part::search` gives, and F5 calls `Part::reload`. A part that asked something before closing ends with `suite::close`.
 
-Still missing: shortcuts, `--do` on the command line and a JSON schema (an example stands in for it). `parts --commands` prints what the 47 skeletons offer.
+Added on 2026-12-30: `Command::shortcut`, `--do` CLI parsing (`parse_cli_do` in `crates/suite/src/act.rs`, wired in `crates/suite/src/host.rs`), and machine-readable JSON schemas (`Command::schema`, `Info::schema`, `parts --commands-json`). `parts --commands` continues to print the concise summary for the 16 prototypes.
 
 `cargo xtask new-app agenda "Agenda" calendar-days` writes the binary, its icon, its entry in the lists of the installer and of the setup, a first
 window that keeps what is typed, one command and its test. What is left is told at the end: the name in the other languages, what it is for, and
@@ -225,6 +231,8 @@ Measured here (RTX 4060 Ti, driver 610.88), since the glass look needs a see-thr
 
 One card and one driver: another may answer otherwise, so the app must ask each time and not assume.
 
+Baseline host recorded on 2026-12-30 for future steps 7–9 benchmarking: NVIDIA GeForce RTX 4050 Laptop GPU, driver `32.0.16.1062`, AdapterRAM `4293918720` (~4 GiB), `1920x1080 @ 165 Hz`. Steps 7–9 remain proposed because `gpui_renderer_wgpu` wiring and shared textures require a custom fork of `rf-gpui` (currently pinned at `github.com/gelenmedya/rf-gpui@53f1ec86`).
+
 ### How it chooses
 
 "Best" is the one that is right and light on this PC, not the newest. An interface draws little, so a newer API may well start
@@ -291,7 +299,7 @@ S is up to one module, M several, L a subsystem.
 
 Steps 1 to 6 do not depend on 7 to 9.
 
-## 8. To decide
+## 8. Recorded decisions
 
 | Decision | Recommendation |
 |---|---|
@@ -299,6 +307,6 @@ Steps 1 to 6 do not depend on 7 to 9.
 | Agents on or off at first | Off, with one switch per app and one for private content |
 | What needs the user | The table of section 3 |
 | Who uses the SDK | Only this suite at first. Its shape changes until step 6; a published one has to stay still |
-| Certificate | None until the suite goes to other people; then a paid one, or Microsoft's signing service |
+| Certificate | None until the suite goes to other people; then **SignPath Foundation** (free for OSI open-source projects, mapped in `docs/updates.md` for later evaluation) or a paid CA such as Certum Open Source (~€49/year). Microsoft Azure Artifact Signing Public Trust does not currently support Brazil |
 | First app on the new base | Notes: small, and easy to undo |
 | Automatic choice if nothing beats Direct3D 11 | Keep Vulkan and 12 as fallbacks for PCs where 11 fails, not as the default |

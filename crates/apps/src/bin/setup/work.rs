@@ -196,46 +196,108 @@ fn stamp() -> u128 {
 
 /// The folder where new programs wait until all of them are there.
 const INCOMING: &str = "incoming";
+const PENDING: &str = "pending.json";
+
+/// A program can have its new file already while the next still has its old one.
+/// Keep enough information to undo the entire swap after the setup process exits.
+#[derive(Serialize, Deserialize)]
+struct PendingSwap {
+    stamp: u64,
+    // Built name, whether a program was installed before this swap.
+    files: Vec<(String, bool)>,
+}
+
+impl PendingSwap {
+    fn start(root: &Path, files: &[(String, PathBuf)]) -> Result<Self> {
+        let mut pending = Self { stamp: stamp() as u64, files: Vec::new() };
+        for (name, target) in files {
+            ensure!(!pending.backup(target).try_exists()?, "{}", target.display());
+            let existed = target.try_exists()?;
+            ensure!(!existed || target.is_file(), "{}", target.display());
+            pending.files.push((name.clone(), existed));
+        }
+        let dir = root.join(INCOMING);
+        let temp = dir.join("pending.tmp");
+        let file = fs::File::create_new(&temp)?;
+        serde_json::to_writer(&file, &pending)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(temp, dir.join(PENDING))?;
+        Ok(pending)
+    }
+
+    fn backup(&self, path: &Path) -> PathBuf {
+        with_end(path, &format!(".old{}", self.stamp))
+    }
+}
+
+/// Only catalog entries determine paths. Moving an installed candidate back into
+/// staging makes a second interruption during rollback safe to retry.
+fn rollback(root: &Path) -> Result<Vec<PathBuf>> {
+    let dir = root.join(INCOMING);
+    let marker = dir.join(PENDING);
+    if !marker.try_exists()? { return Ok(Vec::new()); }
+    let pending: PendingSwap = serde_json::from_reader(fs::File::open(&marker)?)?;
+    let known: std::collections::BTreeMap<_, _> = catalog::items().flat_map(|i| catalog::files(i.id))
+        .chain([(SETUP.to_owned(), PathBuf::from(SETUP))]).collect();
+    let mut restored = Vec::new();
+    for (name, existed) in pending.files.iter().rev() {
+        let to = root.join(known.get(name).context("unknown program in pending update")?);
+        let old = pending.backup(&to);
+        if *existed && !old.try_exists()? {
+            ensure!(to.try_exists()?, "{}", to.display());
+            continue; // Untouched, or restored by an earlier attempt.
+        }
+        let staged = dir.join(name);
+        if to.try_exists()? {
+            ensure!(to.is_file() && !staged.try_exists()?, "{}", to.display());
+            fs::rename(&to, &staged)?;
+        } else if *existed {
+            restored.push(to.clone());
+        }
+        if *existed { fs::rename(&old, &to)?; }
+    }
+    fs::remove_file(marker)?;
+    Ok(restored)
+}
 
 /// Brings these files, all or none. First each comes beside the others and is checked, and nothing changes yet. Then they take their places,
 /// and when one cannot, those before it go back. A program that is running goes on with its old file: those are what it gives.
 fn bring(source: &Source, root: &Path, files: &[(String, PathBuf)], step: &mut dyn FnMut(&str, u64) -> Result<(), String>) -> Result<Vec<PathBuf>> {
     let dir = root.join(INCOMING);
-    let _ = fs::remove_dir_all(&dir);
+    ensure!(!dir.join(PENDING).try_exists()?, "{}", dir.display());
+    if dir.try_exists()? { fs::remove_dir_all(&dir)?; }
     fs::create_dir_all(&dir)?;
     let came = files.iter().try_for_each(|(file, _)| source.unpack(file, &dir.join(file), &mut |n| step(file, n)));
-    let swapped = came.and_then(|()| swap(&dir, files));
-    let _ = fs::remove_dir_all(&dir);
+    let swapped = came.and_then(|()| swap(root, files));
+    if !dir.join(PENDING).try_exists()? { let _ = fs::remove_dir_all(&dir); }
     swapped
 }
 
-fn swap(dir: &Path, files: &[(String, PathBuf)]) -> Result<Vec<PathBuf>> {
-    let end = format!(".old{}", stamp());
-    let mut moved: Vec<(&PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut put = || -> Result<()> {
-        for (file, to) in files {
+fn swap(root: &Path, files: &[(String, PathBuf)]) -> Result<Vec<PathBuf>> {
+    let dir = root.join(INCOMING);
+    let pending = PendingSwap::start(root, files)?;
+    let put = || -> Result<()> {
+        for ((file, to), (_, existed)) in files.iter().zip(&pending.files) {
             fs::create_dir_all(to.parent().context("no folder")?)?;
-            let old = to.exists().then(|| with_end(to, &end));
-            if let Some(old) = &old {
-                fs::rename(to, old).with_context(|| to.display().to_string())?;
+            if *existed {
+                fs::rename(to, pending.backup(to)).with_context(|| to.display().to_string())?;
+            } else {
+                ensure!(!to.try_exists()?, "{}", to.display());
             }
-            moved.push((to, old));
             fs::rename(dir.join(file), to).with_context(|| to.display().to_string())?;
         }
+        // Commit before deleting any backup, including setup.exe itself.
+        fs::remove_file(dir.join(PENDING))?;
         Ok(())
     };
     if let Err(e) = put() {
-        for (to, old) in moved.into_iter().rev() {
-            let _ = fs::remove_file(to);
-            if let Some(old) = old
-                && let Err(e) = fs::rename(&old, to)
-            {
-                eprintln!("{} did not go back: {e}", to.display());
-            }
-        }
+        rollback(root).with_context(|| format!("{e:#}"))?;
         return Err(e);
     }
-    Ok(moved.into_iter().filter(|(_, old)| old.as_ref().is_some_and(|old| fs::remove_file(old).is_err())).map(|(to, _)| to.clone()).collect())
+    Ok(files.iter().zip(&pending.files).filter_map(|((_, to), (_, existed))| {
+        (*existed && fs::remove_file(pending.backup(to)).is_err()).then(|| to.clone())
+    }).collect())
 }
 
 /// The old files of a program, from changes while it ran.
@@ -266,8 +328,8 @@ const FORMER: [&str; 2] = ["rustyfiles-shellguard.exe", "rustyfiles-elevated.exe
 
 /// The old files of programs that were running and have closed since, and what is not used any more. An old file with no new one in its place
 /// is from a change that the PC did not end, and goes back: gives those. Only while [`alone`], or a change that goes on would be one of them.
-fn sweep(root: &Path) -> Vec<PathBuf> {
-    let mut back = Vec::new();
+fn sweep(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut back = rollback(root)?;
     let _ = fs::remove_dir_all(root.join(INCOMING));
     for dir in [root.to_owned(), root.join("current")] {
         for f in fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -282,7 +344,7 @@ fn sweep(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    back
+    Ok(back)
 }
 
 /// While it is there, the languages, shortcuts and kinds of file may not be those of the programs.
@@ -302,7 +364,10 @@ pub fn recover() {
     }
     // Another window that works now ends its own.
     let Ok(_alone) = alone(&root) else { return };
-    let back = sweep(&root);
+    let back = match sweep(&root) {
+        Ok(back) => back,
+        Err(e) => { eprintln!("cannot recover update: {e:#}"); return; }
+    };
     if (!back.is_empty() || root.join(UNSETTLED).exists())
         && is_ours(&root)
         && let Err(e) = settle()
@@ -652,7 +717,10 @@ pub fn run(source: &Source, plan: &Plan, told: &Told) -> Report {
         }
     };
     // One that comes back from a change that did not end was not here when the plan was made: it is not one to take away.
-    let back = sweep(&root);
+    let back = match sweep(&root) {
+        Ok(back) => back,
+        Err(e) => { report.failed.push(format!("{e:#}")); return report; }
+    };
     let mut plan = plan.clone();
     for item in catalog::items().filter(|i| catalog::files(i.id).iter().any(|(_, f)| back.contains(&root.join(f)))) {
         plan.install.insert(item.id);
@@ -742,6 +810,10 @@ pub fn uninstall(told: &Told) -> Report {
             return report;
         }
     };
+    if let Err(e) = rollback(&root) {
+        report.failed.push(format!("{e:#}"));
+        return report;
+    }
     tell(told, t!("Devolvendo o lugar aos aplicativos do Windows"), 0.1);
     registry::undo_shell();
     if let Err(e) = registry::apply(&root, &BTreeSet::new()) {
@@ -761,7 +833,7 @@ pub fn uninstall(told: &Told) -> Report {
             report.failed.push(tf!("{} está em uso e ficou no lugar.", file.display()));
         }
     }
-    sweep(&root);
+    if let Err(e) = sweep(&root) { report.failed.push(format!("{e:#}")); }
     if let Err(e) = registry::start_menu(&root) {
         report.failed.push(tf!("O menu Iniciar não foi limpo: {e:#}"));
     }
@@ -821,19 +893,19 @@ mod tests {
         let old = with_end(&calc, ".old123");
         fs::write(&old, "").unwrap();
         fs::write(root.join("Meu.oldies"), "").unwrap();
-        sweep(&root);
+        sweep(&root).unwrap();
         assert!(!old.exists() && root.join("Meu.oldies").exists());
 
         // The PC went off between the two halves of a change: the old one goes back. One that was taken away does not.
         fs::rename(&calc, &old).unwrap();
         fs::write(root.join("Other.exe.gone5"), "").unwrap();
-        assert_eq!(sweep(&root), [calc.clone()]);
+        assert_eq!(sweep(&root).unwrap(), [calc.clone()]);
         assert!(calc.is_file() && !old.exists() && !root.join("Other.exe").exists() && !root.join("Other.exe.gone5").exists());
 
         // One that is taken away does not come back by its old file.
         fs::write(&old, "").unwrap();
         clear(&calc).unwrap();
-        assert!(sweep(&root).is_empty() && !calc.exists() && !old.exists());
+        assert!(sweep(&root).unwrap().is_empty() && !calc.exists() && !old.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -854,6 +926,36 @@ mod tests {
 
     fn text(root: &Path, id: &str) -> String {
         fs::read_to_string(catalog::installed(root, id).unwrap()).unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a previous Windows build and a local signed release"]
+    fn upgrade_from_local_build_to_signed_release() -> Result<()> {
+        let sandbox = place::sandbox().context("set SETUP_SANDBOX to an empty directory")?;
+        let trial = tempfile::tempdir_in(sandbox)?;
+        let root = trial.path();
+        let old = Source::Folder(PathBuf::from(std::env::var_os("TEST_PREVIOUS_BUILD").context("TEST_PREVIOUS_BUILD")?));
+        let shelf = Shelf::Folder(PathBuf::from(std::env::var_os("TEST_SIGNED_RELEASE").context("TEST_SIGNED_RELEASE")?));
+        let list = shelf.list().map_err(anyhow::Error::msg)?;
+        let signed = Source::Shelf(shelf, list);
+        let plan = Plan { install: ["calculator", "viewer"].into(), ..Default::default() };
+        install(&old, root, &plan, &Told::default())?;
+        let previous = updates::installed(root).context("missing previous version")?;
+        let offer = Offer::at(signed.clone(), root).context("missing offer")?;
+        assert_eq!(offer.standing, Standing::Newer);
+        assert!(!offer.change.is_empty());
+        println!("local setup {previous} -> {} ({:?})", offer.version, offer.change);
+        let cancelled = Told::default();
+        cancelled.lock().unwrap().stop = true;
+        assert!(install(&signed, root, &plan, &cancelled).is_err());
+        assert_eq!(updates::installed(root).as_ref(), Some(&previous));
+        assert!(needed(&old, root, &plan.install).is_empty());
+        install(&signed, root, &plan, &Told::default())?;
+        assert_eq!(updates::installed(root).as_deref(), signed.version());
+        assert!(needed(&signed, root, &plan.install).is_empty());
+        assert_eq!(Offer::at(signed, root).unwrap().standing, Standing::Same);
+        assert!(!root.join(INCOMING).exists());
+        Ok(())
     }
 
     #[test]
@@ -896,12 +998,62 @@ mod tests {
         assert!(install(&two, &root, &plan, &Told::default()).is_err() && whole(&root) && !root.join(INCOMING).exists());
 
         // One of them has no way into its place.
-        let ready = dir.join("ready");
+        let ready = root.join(INCOMING);
         fs::create_dir_all(&ready).unwrap();
         fs::write(ready.join("calculator.exe"), "new").unwrap();
         let files = ["calculator", "viewer"].map(|id| (format!("{id}.exe"), catalog::installed(&root, id).unwrap()));
-        assert!(swap(&ready, &files).is_err() && whole(&root));
+        assert!(swap(&root, &files).is_err() && whole(&root));
         assert!(fs::read_dir(&root).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().contains(".old")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn interrupted_swap_restores_the_whole_set_and_can_resume_rollback() {
+        let dir = folder("interrupted");
+        let root = dir.join("root");
+        let incoming = root.join(INCOMING);
+        fs::create_dir_all(&incoming).unwrap();
+        let files = ["calculator", "viewer", "notes"].map(|id| {
+            let (file, path) = catalog::files(id).remove(0);
+            fs::write(incoming.join(&file), "new").unwrap();
+            (file, root.join(path))
+        });
+        let [(calc, calculator), (view, viewer), (_, notes)] = &files;
+        fs::write(calculator, "previous calculator").unwrap();
+        fs::write(notes, "previous notes").unwrap();
+        let pending = PendingSwap::start(&root, &files).unwrap();
+        // First app replaced, second newly installed, third between its two renames.
+        fs::rename(calculator, pending.backup(calculator)).unwrap();
+        fs::rename(incoming.join(calc), calculator).unwrap();
+        fs::rename(incoming.join(view), viewer).unwrap();
+        fs::rename(notes, pending.backup(notes)).unwrap();
+        // A locked file interrupts recovery after notes has already returned.
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(viewer).unwrap();
+        assert!(sweep(&root).is_err());
+        assert_eq!(fs::read_to_string(notes).unwrap(), "previous notes");
+        assert!(incoming.join(PENDING).exists() && pending.backup(calculator).exists());
+        drop(held);
+        sweep(&root).unwrap();
+        assert_eq!(fs::read_to_string(calculator).unwrap(), "previous calculator");
+        assert_eq!(fs::read_to_string(notes).unwrap(), "previous notes");
+        assert!(!viewer.exists() && !incoming.exists());
+        assert!(sweep(&root).unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn incomplete_journal_never_authorizes_cleanup() {
+        let dir = folder("bad-journal");
+        let incoming = dir.join(INCOMING);
+        fs::create_dir_all(&incoming).unwrap();
+        let previous = dir.join("setup.exe.old123");
+        fs::write(&previous, "previous").unwrap();
+        for record in ["{", r#"{"stamp":123,"files":[["../other.exe",false]]}"#] {
+            fs::write(incoming.join(PENDING), record).unwrap();
+            assert!(sweep(&dir).is_err());
+            assert!(previous.exists() && incoming.join(PENDING).exists());
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

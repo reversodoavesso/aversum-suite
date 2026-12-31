@@ -440,4 +440,44 @@ mod tests {
         assert_eq!((raster.width, raster.height), (80, 40));
         assert_eq!(raster.bgra.len(), 80 * 40 * 4);
     }
+
+    #[test]
+    fn malformed_and_corrupt_inputs_fail_gracefully_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("aversum-docs-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let corrupt_zip = [0x50u8, 0x4b, 0x03, 0x04, 0x00, 0x00, 0xff];
+        for name in ["bad.docx", "bad.epub", "bad.odt", "bad.pptx", "bad.odp", "bad.xlsx", "bad.cbz"] {
+            let p = dir.join(name);
+            std::fs::write(&p, corrupt_zip).unwrap();
+            assert!(load_document(&p).is_err(), "{name} should return Err");
+        }
+        assert!(markdown::parse_notebook(b"{not-json").is_err());
+        assert!(markdown::parse_notebook(b"").is_err());
+        let weird_md = markdown::parse_markdown("```mermaid\n$$$\n\n|a|b\n|---\n![x](missing.png)\n$unclosed");
+        assert!(!weird_md.blocks.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_spreadsheet_loads_cleanly_and_stays_bounded() {
+        let mut csv = String::with_capacity(5000 * 64);
+        let headers: Vec<String> = (0..20).map(|c| format!("col{c}")).collect();
+        csv.push_str(&headers.join(","));
+        csv.push('\n');
+        for r in 0..5000 {
+            let row: Vec<String> = (0..20).map(|c| format!("r{r}c{c}")).collect();
+            csv.push_str(&row.join(","));
+            csv.push('\n');
+        }
+        let sheet = office::parse_csv(csv.as_bytes(), "large");
+        assert_eq!(sheet.sheets.len(), 1);
+        assert_eq!(sheet.sheets[0].headers.len(), 20);
+        assert!(sheet.truncated, "expected MAX_SHEET_ROWS truncation flag");
+        assert_eq!(sheet.sheets[0].rows.len(), 4999);
+        let hits = search_document(&LoadedDocument::Sheet(sheet), "r4998c19");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].row, Some(4998));
+    }
 }

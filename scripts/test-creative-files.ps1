@@ -31,6 +31,15 @@ function Test-CreativeFiles([string]$Editor,[string]$Ext,[string]$Edit,[string]$
 }
 try {
     $env:SUITE_LANG_DIR = (Resolve-Path "$PSScriptRoot\..\crates\lang\words").Path
+    # Give the native picker an isolated starting folder even before the file name is filled in.
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $paths = @{raw='raw';build='build';scenes='raw/scenes';surfaces='raw/surfaces';vectors='raw/vectors';audio='raw/audio';motion='raw/motion';plans='raw/plans';codex='raw/codex';ai_staging='.aversum/staging'}
+    foreach ($folder in $paths.Values) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $data $folder) | Out-Null
+    }
+    $studio = @{schema_version=1;id='files';name='File tests';engine='Gravora Engine';created_unix=0;updated_unix=0;assets=@();paths=$paths}
+    [IO.File]::WriteAllText("$data/studio.json", ($studio | ConvertTo-Json -Depth 6), $utf8)
+    [IO.File]::WriteAllText("$data/aversum-creative-project.json", ($data | ConvertTo-Json), $utf8)
     Test-CreativeFiles glifora vector press:add-rect paths
     Test-CreativeFiles plandra plan press:add-room rooms
     Test-CreativeFiles tablen codex press:add-tbl tables
